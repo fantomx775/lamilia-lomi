@@ -156,6 +156,52 @@ describe("ProductVideoPreview", () => {
     expect(pause).toHaveBeenCalledTimes(1);
   });
 
+  it("treats the reprime-induced original-play AbortError as the same attempt", async () => {
+    vi.useFakeTimers();
+    let rejectOriginal!: (error: unknown) => void;
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectOriginal = reject; }))
+      .mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_FUTURE_DATA });
+    Object.defineProperty(video, "buffered", { configurable: true, value: { length: 1, start: () => 0, end: () => 5 } });
+    fireEvent.click(screen.getByTestId("product-video-play"));
+    fireEvent.play(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(play).toHaveBeenCalledTimes(2);
+
+    await act(async () => { rejectOriginal(new DOMException("Interrupted by internal reprime", "AbortError")); });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Preparing video");
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+  });
+
+  it("keeps the original deadline and Retry state when the automatic reprise is rejected", async () => {
+    vi.useFakeTimers();
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new DOMException("Automatic playback denied", "NotAllowedError"));
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_FUTURE_DATA });
+    Object.defineProperty(video, "buffered", { configurable: true, value: { length: 1, start: () => 0, end: () => 5 } });
+    fireEvent.click(screen.getByTestId("product-video-play"));
+    fireEvent.play(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(play).toHaveBeenCalledTimes(2);
+
+    Object.defineProperty(video, "paused", { configurable: true, value: true });
+    fireEvent.pause(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+  });
+
   it("starts the Retry deadline for native play events that bypass the custom Play button", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => new Promise<void>(() => {}));

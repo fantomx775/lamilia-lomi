@@ -50,6 +50,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const nativeReprimeScheduled = useRef(false);
   const nativeReprimeAttempted = useRef(false);
   const nativeReprimePausePending = useRef<HTMLVideoElement | null>(null);
+  const nativeReprimeAbortExpected = useRef<{ element: HTMLVideoElement; generation: number } | null>(null);
   const seeking = useRef(false);
   const [prepared, setPrepared] = useState(false);
   const [started, setStarted] = useState(false);
@@ -98,6 +99,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     attemptPosition.current = position;
     attemptElement.current = element;
     nativeReprimeAttempted.current = false;
+    nativeReprimeAbortExpected.current = null;
     setSlow(false);
     slowTimer.current = window.setTimeout(() => {
       if (alive.current && playbackGeneration.current === generation) {
@@ -115,7 +117,8 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || element.currentTime > position + 0.05) return;
     let bufferedAhead = false;
     for (let index = 0; index < element.buffered.length; index += 1) {
-      if (element.buffered.end(index) > element.currentTime + 0.05) {
+      if (element.buffered.start(index) <= element.currentTime + 0.05 &&
+        element.buffered.end(index) > element.currentTime + 0.05) {
         bufferedAhead = true;
         break;
       }
@@ -126,14 +129,16 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     // Reissue playback on the same owned element. Keep its original attempt
     // generation and 20 second deadline; this is a single recovery nudge.
     nativeReprimePausePending.current = element;
+    nativeReprimeAbortExpected.current = { element, generation };
     element.pause();
     void element.play().then(() => {
-      if (player.current === element && playbackGeneration.current === generation && !element.paused) {
+      if (alive.current && player.current === element && playbackGeneration.current === generation && !element.paused) {
         nativeReprimePausePending.current = null;
         if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
         nativeReprimePauseTimer.current = null;
       }
     }).catch(() => {
+      if (!alive.current || player.current !== element || playbackGeneration.current !== generation) return;
       // Keep the pause event attributable to this internal pause/play pair.
       // The original deadline still exposes Retry if native playback cannot resume.
       if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
@@ -236,11 +241,21 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     try { await element.play(); }
     catch (cause) {
       if (!alive.current || player.current !== element || generation !== playbackGeneration.current) return;
+      if (cause instanceof DOMException && cause.name === "AbortError" &&
+        nativeReprimeAbortExpected.current?.element === element &&
+        nativeReprimeAbortExpected.current.generation === generation) {
+        nativeReprimeAbortExpected.current = null;
+        return;
+      }
       // pause()/load() deliberately reject a pending play promise with AbortError.
       // The rejection can arrive before the queued native pause event.
       const interrupted = cause instanceof DOMException && cause.name === "AbortError" && element.paused;
       endPlaybackAttempt();
       setState(interrupted ? "paused" : "error");
+      return;
+    }
+    if (nativeReprimeAbortExpected.current?.element === element && nativeReprimeAbortExpected.current.generation === generation) {
+      nativeReprimeAbortExpected.current = null;
     }
   }
   return (
