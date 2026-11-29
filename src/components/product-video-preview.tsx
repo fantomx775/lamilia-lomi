@@ -104,7 +104,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     slowTimer.current = window.setTimeout(() => {
       if (alive.current && playbackGeneration.current === generation) {
         setSlow(true);
-        reprimeStalledNativePlayback(element, generation, position);
+        reprimeStalledNativePlayback(element, generation, attemptPosition.current);
       }
       // Keep this attempt marked as started after the deadline. Later stalled
       // events must leave Retry available until progress or a user action.
@@ -324,6 +324,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
             if (player.current !== event.currentTarget) return;
             attemptPosition.current = event.currentTarget.currentTime;
             seeking.current = false;
+            scheduleNativeReprime(event.currentTarget);
           }}
           onTimeUpdate={(event) => {
             const element = event.currentTarget;
