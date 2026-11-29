@@ -114,7 +114,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     if (nativeReprimeAttempted.current || !playRequested.current ||
       !alive.current || player.current !== element || attemptElement.current !== element ||
       playbackGeneration.current !== generation || element.paused || element.seeking || seeking.current ||
-      element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || element.currentTime > position + 0.05) return;
+      element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || element.currentTime > position + 0.05) return;
     let bufferedAhead = false;
     for (let index = 0; index < element.buffered.length; index += 1) {
       if (element.buffered.start(index) <= element.currentTime + 0.05 &&
@@ -153,7 +153,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     const position = attemptPosition.current;
     if (nativeReprimeScheduled.current || nativeReprimeAttempted.current || !playRequested.current ||
       !alive.current || player.current !== element || attemptElement.current !== element ||
-      element.paused || element.seeking || seeking.current || element.currentTime > position + 0.05) return;
+      element.seeking || seeking.current || element.currentTime > position + 0.05) return;
     nativeReprimeScheduled.current = true;
     nativeReprimeTimer.current = window.setTimeout(() => {
       nativeReprimeTimer.current = null;
@@ -238,7 +238,11 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       setState("loading");
     }
     startSlowTimer(generation, element, element.currentTime, true);
-    try { await element.play(); }
+    try {
+      const playPromise = element.play();
+      scheduleNativeReprime(element);
+      await playPromise;
+    }
     catch (cause) {
       if (!alive.current || player.current !== element || generation !== playbackGeneration.current) return;
       if (cause instanceof DOMException && cause.name === "AbortError" &&

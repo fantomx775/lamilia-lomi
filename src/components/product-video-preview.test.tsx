@@ -86,11 +86,10 @@ describe("ProductVideoPreview", () => {
     render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
     const video = document.querySelector("video")!;
     Object.defineProperty(video, "paused", { configurable: true, value: false });
-    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_FUTURE_DATA });
+    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
     Object.defineProperty(video, "buffered", { configurable: true, value: { length: 1, start: () => 0, end: () => 5 } });
     fireEvent.click(screen.getByTestId("product-video-play"));
     fireEvent.play(video);
-    fireEvent.playing(video);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
     expect(play).toHaveBeenCalledTimes(1);
@@ -112,7 +111,7 @@ describe("ProductVideoPreview", () => {
   it.each([
     ["paused", (video: HTMLVideoElement) => Object.defineProperty(video, "paused", { configurable: true, value: true })],
     ["seeking", (video: HTMLVideoElement) => Object.defineProperty(video, "seeking", { configurable: true, value: true })],
-    ["not ready", (video: HTMLVideoElement) => Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA })],
+    ["not ready", (video: HTMLVideoElement) => Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_METADATA })],
     ["not buffered ahead", (video: HTMLVideoElement) => Object.defineProperty(video, "buffered", { configurable: true, value: { length: 0 } })],
     ["already advanced", (video: HTMLVideoElement) => Object.defineProperty(video, "currentTime", { configurable: true, value: 0.2 })],
   ])("does not re-prime native playback when it is %s", async (_condition, setCondition) => {
@@ -141,7 +140,7 @@ describe("ProductVideoPreview", () => {
     render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
     const video = document.querySelector("video")!;
     Object.defineProperty(video, "paused", { configurable: true, value: false });
-    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
+    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_METADATA });
     Object.defineProperty(video, "buffered", { configurable: true, value: { length: 1, start: () => 0, end: () => 5 } });
     fireEvent.click(screen.getByTestId("product-video-play"));
     fireEvent.play(video);
@@ -149,7 +148,7 @@ describe("ProductVideoPreview", () => {
     expect(play).toHaveBeenCalledTimes(1);
     expect(pause).not.toHaveBeenCalled();
 
-    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_FUTURE_DATA });
+    Object.defineProperty(video, "readyState", { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
     fireEvent.canPlay(video);
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(play).toHaveBeenCalledTimes(2);
