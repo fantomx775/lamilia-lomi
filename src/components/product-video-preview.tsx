@@ -43,7 +43,13 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const retryStage = useRef<RetryStageState>("not-staged");
   const playRequested = useRef(false);
   const slowTimer = useRef<number | null>(null);
+  const nativeReprimeTimer = useRef<number | null>(null);
+  const nativeReprimePauseTimer = useRef<number | null>(null);
   const attemptPosition = useRef(0);
+  const attemptElement = useRef<HTMLVideoElement | null>(null);
+  const nativeReprimeScheduled = useRef(false);
+  const nativeReprimeAttempted = useRef(false);
+  const nativeReprimePausePending = useRef<HTMLVideoElement | null>(null);
   const seeking = useRef(false);
   const [prepared, setPrepared] = useState(false);
   const [started, setStarted] = useState(false);
@@ -53,7 +59,13 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const label = publicImageAlt(video.title, "Inside the book: flip-through preview");
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; playbackGeneration.current += 1; if (slowTimer.current !== null) window.clearTimeout(slowTimer.current); };
+    return () => {
+      alive.current = false;
+      playbackGeneration.current += 1;
+      if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+      if (nativeReprimeTimer.current !== null) window.clearTimeout(nativeReprimeTimer.current);
+      if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+    };
   }, []);
   const prepare = () => {
     if (retryStage.current !== "not-staged") return;
@@ -77,25 +89,87 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  function startSlowTimer(generation: number, position: number, restart = false) {
+  function startSlowTimer(generation: number, element: HTMLVideoElement, position: number, restart = false) {
     if (slowTimer.current !== null && !restart) return;
     if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+    if (nativeReprimeTimer.current !== null) window.clearTimeout(nativeReprimeTimer.current);
+    nativeReprimeTimer.current = null;
+    nativeReprimeScheduled.current = false;
     attemptPosition.current = position;
+    attemptElement.current = element;
+    nativeReprimeAttempted.current = false;
     setSlow(false);
     slowTimer.current = window.setTimeout(() => {
-      if (alive.current && playbackGeneration.current === generation) setSlow(true);
+      if (alive.current && playbackGeneration.current === generation) {
+        setSlow(true);
+        reprimeStalledNativePlayback(element, generation, position);
+      }
       // Keep this attempt marked as started after the deadline. Later stalled
       // events must leave Retry available until progress or a user action.
     }, 20000);
   }
+  function reprimeStalledNativePlayback(element: HTMLVideoElement, generation: number, position: number) {
+    if (nativeReprimeAttempted.current || !playRequested.current ||
+      !alive.current || player.current !== element || attemptElement.current !== element ||
+      playbackGeneration.current !== generation || element.paused || element.seeking || seeking.current ||
+      element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || element.currentTime > position + 0.05) return;
+    let bufferedAhead = false;
+    for (let index = 0; index < element.buffered.length; index += 1) {
+      if (element.buffered.end(index) > element.currentTime + 0.05) {
+        bufferedAhead = true;
+        break;
+      }
+    }
+    if (!bufferedAhead) return;
+
+    nativeReprimeAttempted.current = true;
+    // Reissue playback on the same owned element. Keep its original attempt
+    // generation and 20 second deadline; this is a single recovery nudge.
+    nativeReprimePausePending.current = element;
+    element.pause();
+    void element.play().then(() => {
+      if (player.current === element && playbackGeneration.current === generation && !element.paused) {
+        nativeReprimePausePending.current = null;
+        if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+        nativeReprimePauseTimer.current = null;
+      }
+    }).catch(() => {
+      // Keep the pause event attributable to this internal pause/play pair.
+      // The original deadline still exposes Retry if native playback cannot resume.
+      if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+      nativeReprimePauseTimer.current = window.setTimeout(() => {
+        if (nativeReprimePausePending.current === element) nativeReprimePausePending.current = null;
+        nativeReprimePauseTimer.current = null;
+      }, 500);
+    });
+  }
+  function scheduleNativeReprime(element: HTMLVideoElement) {
+    const generation = playbackGeneration.current;
+    const position = attemptPosition.current;
+    if (nativeReprimeScheduled.current || nativeReprimeAttempted.current || !playRequested.current ||
+      !alive.current || player.current !== element || attemptElement.current !== element ||
+      element.paused || element.seeking || seeking.current || element.currentTime > position + 0.05) return;
+    nativeReprimeScheduled.current = true;
+    nativeReprimeTimer.current = window.setTimeout(() => {
+      nativeReprimeTimer.current = null;
+      nativeReprimeScheduled.current = false;
+      reprimeStalledNativePlayback(element, generation, position);
+    }, 2_000);
+  }
   function clearSlowTimer() {
     if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+    if (nativeReprimeTimer.current !== null) window.clearTimeout(nativeReprimeTimer.current);
     slowTimer.current = null;
+    nativeReprimeTimer.current = null;
+    nativeReprimeScheduled.current = false;
     setSlow(false);
   }
   function endPlaybackAttempt() {
     playRequested.current = false;
     clearSlowTimer();
+    nativeReprimePausePending.current = null;
+    if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+    nativeReprimePauseTimer.current = null;
   }
   function releaseVideoResource(element: HTMLVideoElement) {
     element.pause();
@@ -125,7 +199,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   }
   function buffer(element: HTMLVideoElement) {
     if (player.current !== element || (!playRequested.current && element.paused)) return;
-    if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, element.currentTime);
+    if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, element, element.currentTime);
     setState("waiting");
   }
   async function play(retry = false) {
@@ -158,7 +232,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       setPrepared(true);
       setState("loading");
     }
-    startSlowTimer(generation, element.currentTime, true);
+    startSlowTimer(generation, element, element.currentTime, true);
     try { await element.play(); }
     catch (cause) {
       if (!alive.current || player.current !== element || generation !== playbackGeneration.current) return;
@@ -192,25 +266,40 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           onPlay={(event) => {
             const element = event.currentTarget;
             if (player.current !== element) return;
+            if (nativeReprimePausePending.current === element) {
+              nativeReprimePausePending.current = null;
+              if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+              nativeReprimePauseTimer.current = null;
+            }
             retryStage.current = "not-staged";
             playRequested.current = true;
             if (slowTimer.current === null) {
               const generation = ++playbackGeneration.current;
-              startSlowTimer(generation, element.currentTime);
+              startSlowTimer(generation, element, element.currentTime);
             }
             const generation = playbackGeneration.current;
             const initialTime = element.currentTime;
             setState("loading");
+            scheduleNativeReprime(element);
             window.setTimeout(() => {
               if (!alive.current || player.current !== element || playbackGeneration.current !== generation || element.paused) return;
               if (element.currentTime <= initialTime + 0.05) setState("waiting");
             }, 2_000);
           }}
           onPlaying={(event) => {
-            if (player.current === event.currentTarget && playRequested.current) setState(started ? "playing" : "loading");
+            if (player.current === event.currentTarget && playRequested.current) {
+              setState(started ? "playing" : "loading");
+              scheduleNativeReprime(event.currentTarget);
+            }
           }}
+          onCanPlay={(event) => { scheduleNativeReprime(event.currentTarget); }}
           onSeeking={(event) => {
-            if (player.current === event.currentTarget) seeking.current = true;
+            if (player.current === event.currentTarget) {
+              seeking.current = true;
+              if (nativeReprimeTimer.current !== null) window.clearTimeout(nativeReprimeTimer.current);
+              nativeReprimeTimer.current = null;
+              nativeReprimeScheduled.current = false;
+            }
           }}
           onSeeked={(event) => {
             if (player.current !== event.currentTarget) return;
@@ -222,6 +311,8 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
             if (player.current === element && !element.paused && !element.seeking && !seeking.current &&
               element.currentTime > 0.05 && Math.abs(element.currentTime - attemptPosition.current) > 0.05) {
               clearSlowTimer();
+              attemptElement.current = null;
+              nativeReprimeAttempted.current = false;
               setStarted(true);
               setState("playing");
             }
@@ -232,6 +323,12 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
             // A queued pause from load()/an earlier attempt can arrive after a
             // newer play() already resumed this same native element.
             if (!event.currentTarget.paused || player.current !== event.currentTarget) return;
+            if (nativeReprimePausePending.current === event.currentTarget) {
+              nativeReprimePausePending.current = null;
+              if (nativeReprimePauseTimer.current !== null) window.clearTimeout(nativeReprimePauseTimer.current);
+              nativeReprimePauseTimer.current = null;
+              return;
+            }
             playbackGeneration.current += 1;
             endPlaybackAttempt();
             setState((current) => current === "error" ? current : "paused");
