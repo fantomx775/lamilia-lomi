@@ -155,7 +155,9 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
       browserDiagnostics.serverErrors.push(`${response.status()} ${new URL(response.url()).pathname}`);
     }
   });
-  await page.addInitScript(() => localStorage.setItem("ll_cookie_consent", JSON.stringify({ essential: true, analytics: false })));
+  await page.addInitScript((testOrigin) => {
+    if (location.origin === testOrigin) localStorage.setItem("ll_cookie_consent", JSON.stringify({ essential: true, analytics: false }));
+  }, new URL(String(info.project.use.baseURL)).origin);
   const release = await acquireLocalContentStoreLock();
   const filename = path.resolve("data/lamilialomi-content.local.json");
   const previous = fs.existsSync(filename) ? fs.readFileSync(filename) : undefined;
