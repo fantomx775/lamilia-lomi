@@ -715,7 +715,8 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
     await controlIssue127MediaGate("arm", videoPath, "http-503");
     try {
       await resetDocument(`${COMMUNITY_TEST_ORIGIN}/en/products/${book.slug}`, "controlled-fault:navigation");
-      await page.locator("video").scrollIntoViewIfNeeded();
+      const videoFigure = page.locator("figure").filter({ has: page.locator("video[data-flipthrough]") });
+      await videoFigure.scrollIntoViewIfNeeded();
       // Viewport preparation performs the actual metadata fetch. The error
       // handler stages a fresh preload=none element before Retry is observable,
       // so observe the original native event before React handles it.

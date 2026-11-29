@@ -49,7 +49,7 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
   const webkitMediaResponseTasks: Promise<void>[] = [];
   const webkitAuthenticatedMediaReceipts: Array<{
     artworkId: string; status: number; contentType: string | null; contentLength: string | null;
-    bodyLength: number; bodyMatchesFixture: boolean; browserHeaderMissing: true;
+    transferEncoding: string | null; bodyLength: number; bodyMatchesFixture: boolean; browserHeaderMissing: true;
   }> = [];
   let webkitAbortedMediaRequests = 0;
   const directMediaIds = new Set<string>();
@@ -121,13 +121,17 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
         const receipt = await page.request.get(`${COMMUNITY_TEST_ORIGIN}/api/community/artworks/${artworkId}/media`);
         const [headers, body] = [receipt.headers(), await receipt.body()];
         const evidence = { artworkId, status: receipt.status(), contentType: headers["content-type"] ?? null,
-          contentLength: headers["content-length"] ?? null, bodyLength: body.byteLength, bodyMatchesFixture: body.equals(image), browserHeaderMissing: true as const };
+          contentLength: headers["content-length"] ?? null, transferEncoding: headers["transfer-encoding"] ?? null,
+          bodyLength: body.byteLength, bodyMatchesFixture: body.equals(image), browserHeaderMissing: true as const };
         webkitAuthenticatedMediaReceipts.push(evidence);
         expect(evidence.status).toBe(200);
         expect(evidence.contentType).toBe("image/webp");
-        expect(evidence.contentLength).toBe(String(image.byteLength));
         expect(evidence.bodyLength).toBe(image.byteLength);
         expect(evidence.bodyMatchesFixture).toBe(true);
+        // The patched Next Node sender strips the route's framing headers.
+        // Verify the wire framing alongside the exact original payload.
+        if (evidence.contentLength === null) expect(evidence.transferEncoding).toBe("chunked");
+        else expect(evidence.contentLength).toBe(String(image.byteLength));
       }
     };
     const expectDecodedOwnerMediaIdentity = (decoded: { currentSrc: string }, artworkId: string) => {
