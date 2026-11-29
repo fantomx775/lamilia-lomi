@@ -10,7 +10,7 @@ import { NavigationLink } from "@/components/navigation-link";
 import { ProductDescription } from "@/components/product-description";
 import { ProductInsideBookSection } from "@/components/product-inside-book-section";
 import { publicImageAlt } from "@/lib/product-display";
-import { safeCatalogReturn } from "@/lib/catalog-navigation";
+import { canonicalProductHref, safeCatalogReturn } from "@/lib/catalog-navigation";
 import { listReaderArtworks } from "@/lib/reader-artworks";
 import { SectionRecovery } from "@/components/route-recovery";
 import { ReaderArtworkGallery } from "@/components/reader-artwork-gallery";
@@ -274,12 +274,9 @@ export default async function ProductPage({ params, searchParams }: Props) {
   }
 
   if (product.slug !== slug) {
-    const current = new URL(`/${locale}/products/${product.slug}`, getCanonicalAppUrl());
-    for (const key of ["step", "unlock", "unlocked"]) {
-      const value = stringParam(query[key]);
-      if (value) current.searchParams.set(key, value.slice(0, 128));
-    }
-    permanentRedirect(`${current.pathname}${current.search}`);
+    permanentRedirect(canonicalProductHref(locale, product.slug, {
+      step: stringParam(query.step), unlock: stringParam(query.unlock), unlocked: stringParam(query.unlocked), catalog: stringParam(query.catalog),
+    }));
   }
 
   const productCopy = await getTranslations("Product");

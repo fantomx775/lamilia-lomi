@@ -9,6 +9,8 @@ import { CommunityAvatar } from "@/components/community/community-avatar";
 import { CommunityHeartControl } from "@/components/community/community-heart-control";
 import type { CommunityHeartAccess, CommunityPage, CommunityPublicArtwork, CommunityPublicProductOption } from "@/lib/community/types";
 import { trackEvent } from "@/lib/analytics-client";
+import { communityShareAction } from "@/lib/community/share-action";
+import type { Locale } from "@/i18n/routing";
 
 const PAGE_SIZE = 24;
 const subscribeToHydration = () => () => {};
@@ -20,6 +22,7 @@ export function CommunityGallery({
   initialProductId = "",
   initialSort = "latest",
   heartAccess = "guest",
+  shareContext,
 }: {
   initialPage: CommunityPage<CommunityPublicArtwork>;
   products: CommunityPublicProductOption[];
@@ -27,6 +30,7 @@ export function CommunityGallery({
   initialProductId?: string;
   initialSort?: "latest" | "popular";
   heartAccess?: CommunityHeartAccess;
+  shareContext?: { locale: Locale; authenticated: boolean; verified: boolean; unlockedProductIds: string[] };
 }) {
   const [audience, setAudience] = useState(initialAudience);
   const [productId, setProductId] = useState(initialProductId);
@@ -130,6 +134,19 @@ export function CommunityGallery({
   }
 
   return <>
+    <div className="mb-7 grid gap-5 rounded-2xl border border-[var(--color-border)] bg-[linear-gradient(135deg,var(--color-bg-alt),white)] p-6 sm:p-9 lg:grid-cols-[1fr_auto] lg:items-end">
+      <div className="max-w-3xl">
+        <p className="text-sm font-semibold uppercase tracking-[0.16em] text-[var(--color-terracotta)]">Coloring Club</p>
+        <h1 className="mt-2 font-serif text-4xl font-semibold leading-tight text-[var(--color-ink)] sm:text-5xl">Coloring, shared with care</h1>
+        <p className="mt-3 max-w-2xl text-base leading-7 text-[var(--color-muted)]">Explore approved coloring shared by the LamiliaLomi community. Each creation is shared by its artist and reviewed before it appears publicly.</p>
+      </div>
+      {shareContext ? (() => {
+        const selected = products.find((product) => product.id.toLowerCase() === productId.toLowerCase());
+        const action = communityShareAction({ ...shareContext, access: heartAccess, productId: selected?.id, productSlug: selected?.slug });
+        return <NavigationLink pendingLabel="Opening page" data-testid="community-gallery-share" href={action.href} className="inline-flex min-h-11 items-center justify-center rounded-md bg-[var(--color-terracotta)] px-5 text-sm font-semibold text-white hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-terracotta)]">{action.label}</NavigationLink>;
+      })() : null}
+      {shareContext ? <p className="text-sm leading-6 text-[var(--color-muted)] lg:col-span-2">Sharing needs an account with a verified email, current Coloring Club participation requirements, and an unlocked book. Artwork is reviewed before it appears publicly.</p> : null}
+    </div>
     <div className="mb-7 grid grid-cols-1 gap-3 rounded-xl border border-[var(--color-border)] bg-white/75 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]" aria-label="Gallery filters">
       <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--color-ink)]">
         Audience

@@ -81,6 +81,31 @@ describe("public Coloring Club gallery", () => {
     expect(new URL(requestedUrls[1], "http://localhost").searchParams.get("productId")).toBe(product.id);
   });
 
+  it("keeps the share action in sync with the selected book and leaves audience/sort-only changes alone", async () => {
+    const secondProduct: CommunityPublicProductOption = { id: "33333333-3333-4333-8333-333333333333", slug: "ocean-animals", title: "Ocean Animals", audience: "kids" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, items: [], nextCursor: null }), { status: 200 })));
+    const guestProps = { initialPage: { items: [], nextCursor: null }, products: [product, secondProduct], initialProductId: product.id,
+      shareContext: { locale: "en" as const, authenticated: false, verified: false, unlockedProductIds: [] } };
+    const { unmount } = render(<CommunityGallery {...guestProps} />);
+    const share = screen.getByTestId("community-gallery-share");
+    const returnTo = `/${"en"}/library/creations?productId=${product.id}`;
+    expect(share).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent(returnTo)}`);
+    await userEvent.setup().selectOptions(screen.getByTestId("community-gallery-product-filter"), secondProduct.id);
+    expect(share).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent(`/en/library/creations?productId=${secondProduct.id}`)}`);
+    await userEvent.setup().selectOptions(screen.getByTestId("community-gallery-sort"), "popular");
+    expect(share).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent(`/en/library/creations?productId=${secondProduct.id}`)}`);
+    unmount();
+
+    render(<CommunityGallery {...guestProps} initialProductId={secondProduct.id} heartAccess="member"
+      shareContext={{ locale: "en", authenticated: true, verified: true, unlockedProductIds: [secondProduct.id] }} />);
+    expect(screen.getByTestId("community-gallery-share")).toHaveTextContent("Share your art");
+    await userEvent.setup().selectOptions(screen.getByTestId("community-gallery-product-filter"), product.id);
+    expect(screen.getByTestId("community-gallery-share")).toHaveTextContent("Unlock a book to share your art");
+    expect(screen.getByTestId("community-gallery-share")).toHaveAttribute("href", "/en/products/spring-flowers#premium");
+    await userEvent.setup().selectOptions(screen.getByTestId("community-gallery-product-filter"), "");
+    expect(screen.getByTestId("community-gallery-share")).toHaveTextContent("Share your art");
+  });
+
   it("requests popular ordering and removes duplicates when live counts shift across pages", async () => {
     const repeatedArtwork = { ...artwork, description: "Repeated item" };
     const newArtwork = { ...artwork, id: "33333333-3333-4333-8333-333333333333", description: "New item" };
