@@ -102,10 +102,10 @@ describe("flip-through recovery", () => {
     const retriedVideo = container.querySelector("video")!;
     expect(retriedVideo).not.toBe(video);
     expect(video).not.toHaveAttribute("src");
-    expect(calls).toEqual(["old-pause", "old-load", "new-play"]);
     expect(retriedVideo).toHaveAttribute("controls");
     expect(retriedVideo).toHaveAttribute("playsinline");
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual(["old-pause", "old-load", "new-play"]);
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.playing(retriedVideo);
     fireEvent.pause(retriedVideo);

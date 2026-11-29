@@ -699,13 +699,34 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
     // Controlled empty HTTP failure, then real stored-byte recovery. The local
     // gate returns no media bytes; Retry reads the actual owned Storage object.
     faultActive = true;
+    if (isWebKit) await page.addInitScript(() => {
+      type NativeMediaError = { sourcePath: string; preload: string; errorCode: number | null; atEpochMs: number; trusted: boolean };
+      type InstrumentedWindow = Window & { __ux127NativeMediaErrors?: NativeMediaError[] };
+      const instrumentedWindow = window as InstrumentedWindow;
+      const errors = instrumentedWindow.__ux127NativeMediaErrors ?? [];
+      instrumentedWindow.__ux127NativeMediaErrors = errors;
+      document.addEventListener("error", (event) => {
+        const element = event.target;
+        if (!(element instanceof HTMLVideoElement)) return;
+        errors.push({ sourcePath: new URL(element.getAttribute("src") ?? "", location.href).pathname, preload: element.preload,
+          errorCode: element.error?.code ?? null, atEpochMs: Date.now(), trusted: event.isTrusted });
+      }, true);
+    });
     await controlIssue127MediaGate("arm", videoPath, "http-503");
     try {
       await resetDocument(`${COMMUNITY_TEST_ORIGIN}/en/products/${book.slug}`, "controlled-fault:navigation");
       await page.locator("video").scrollIntoViewIfNeeded();
       // Viewport preparation performs the actual metadata fetch. Wait for its
-      // exact injected failure; native onError can remove Play before a click.
-      await expect(page.locator("video")).toHaveAttribute("preload", "metadata");
+      // exact injected failure. On WebKit the error handler stages a fresh
+      // preload=none element before the UI's Retry state is observable, so
+      // assert the original native error event captured before React handles it.
+      if (!isWebKit) await expect(page.locator("video")).toHaveAttribute("preload", "metadata");
+      if (isWebKit) await expect.poll(() => page.evaluate((path) => {
+        type NativeMediaError = { sourcePath: string; preload: string; errorCode: number | null; atEpochMs: number; trusted: boolean };
+        type InstrumentedWindow = Window & { __ux127NativeMediaErrors?: NativeMediaError[] };
+        return (window as InstrumentedWindow).__ux127NativeMediaErrors?.some((event) =>
+          event.sourcePath === path && event.preload === "metadata" && event.errorCode === 4 && event.trusted) ?? false;
+      }, videoPath)).toBe(true);
       await expect(page.getByRole("alert").filter({ hasText: "video could not be played" })).toBeVisible();
       await page.waitForTimeout(100);
       await Promise.all(diagnosticWork);
@@ -751,7 +772,13 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
       })).toBe(true);
       await expect(page.getByRole("alert").filter({ hasText: "video could not be played" })).toBeVisible();
       if (!useNativeMediaObserver) {
-        await expect.poll(() => page.locator("video").evaluate((element) => (element as HTMLVideoElement).error?.code ?? 0)).toBe(4);
+        const earliestInjectedFaultAt = Math.min(...injectedFaultTimes.values());
+        await expect.poll(() => page.evaluate(({ path, earliestInjectedFaultAt }) => {
+          type NativeMediaError = { sourcePath: string; preload: string; errorCode: number | null; atEpochMs: number; trusted: boolean };
+          type InstrumentedWindow = Window & { __ux127NativeMediaErrors?: NativeMediaError[] };
+          return (window as InstrumentedWindow).__ux127NativeMediaErrors?.some((event) =>
+            event.sourcePath === path && event.preload === "metadata" && event.errorCode === 4 && event.trusted && event.atEpochMs >= earliestInjectedFaultAt) ?? false;
+        }, { path: videoPath, earliestInjectedFaultAt })).toBe(true);
       }
       await capture(page, "controlled-video-error");
     } finally {

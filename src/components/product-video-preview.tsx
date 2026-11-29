@@ -39,6 +39,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const player = useRef<HTMLVideoElement>(null);
   const alive = useRef(true);
   const playbackGeneration = useRef(0);
+  const retryElementPrepared = useRef(false);
   const playRequested = useRef(false);
   const slowTimer = useRef<number | null>(null);
   const attemptPosition = useRef(0);
@@ -90,6 +91,18 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     playRequested.current = false;
     clearSlowTimer();
   }
+  function stageRetryElement(element: HTMLVideoElement) {
+    // Keep Retry's user gesture for play() on an already-mounted element.
+    // Releasing the failed native resource before replacing it also avoids
+    // WebKit retaining the old pipeline when Storage has recovered.
+    element.pause();
+    element.removeAttribute("src");
+    element.load();
+    retryElementPrepared.current = true;
+    setPrepared(false);
+    setStarted(false);
+    setRetryGeneration((current) => current + 1);
+  }
   function buffer(element: HTMLVideoElement) {
     if (player.current !== element || (!playRequested.current && element.paused)) return;
     if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, element.currentTime);
@@ -100,7 +113,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     if (!element) return;
     const generation = ++playbackGeneration.current;
     playRequested.current = true;
-    if (retry) {
+    if (retry && !retryElementPrepared.current) {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
       // element and release its failed resource before starting a fresh ref in
@@ -118,6 +131,11 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       });
       element = player.current;
       if (!element) return;
+    } else if (retry) {
+      retryElementPrepared.current = false;
+      setPrepared(true);
+      setStarted(false);
+      setState("loading");
     } else {
       setPrepared(true);
       setState("loading");
@@ -136,6 +154,12 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   return (
     <figure className="group">
       <div onPointerEnter={prepare} onFocus={prepare} className="relative aspect-video overflow-hidden rounded-[1.25rem] border border-[var(--color-border)] bg-[var(--color-bg-alt)] shadow-[0_16px_40px_rgba(62,52,47,0.08)]">
+        {!started ? <>
+          {/* Keep the fallback poster behind WebKit's native video surface so
+              it cannot hold back the media compositor during Retry. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={posterSrc} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full object-contain" />
+        </> : null}
         <video
           key={retryGeneration}
           ref={player}
@@ -194,14 +218,18 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
             setState((current) => current === "error" ? current : "paused");
           }}
           onEnded={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; endPlaybackAttempt(); setState("paused"); }}
-          onError={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; endPlaybackAttempt(); setState("error"); }}
+          onError={(event) => {
+            const element = event.currentTarget;
+            if (player.current !== element) return;
+            playbackGeneration.current += 1;
+            endPlaybackAttempt();
+            stageRetryElement(element);
+            setState("error");
+          }}
         >
           Your browser does not support the video tag.
         </video>
         {!started ? <>
-          {/* The cover remains until actual playing, never just metadata/loadeddata. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={posterSrc} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full object-contain" />
           {state === "idle" || state === "paused" ? <button type="button" data-testid="product-video-play" onClick={() => { void play(); }} className="absolute left-1/2 top-1/2 min-h-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white px-6 py-3 font-semibold text-[var(--color-ink)] shadow-lg focus-visible:outline-2 focus-visible:outline-offset-4" aria-label={`Play ${label}`}>Play preview</button> : null}
         </> : null}
         {state === "loading" || state === "waiting" ? <div className="pointer-events-none absolute inset-x-3 top-3 rounded-lg bg-white/95 p-3 text-center text-sm shadow-sm" role="status">{slow ? "This is taking longer than usual. Check your connection or retry." : "Preparing video..."}</div> : null}
