@@ -201,6 +201,7 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
             return {
               sourcePath: parsed.origin === window.location.origin ? parsed.pathname : null,
               optimizerWidth: current.pathname === "/_next/image" ? current.searchParams.get("w") : null,
+              optimizerQuality: current.pathname === "/_next/image" ? current.searchParams.get("q") : null,
             };
           } catch {
             return null;
@@ -375,20 +376,25 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
           observedDuring?.phase === "navigation",
       );
       const targetCase = caseParts ? `${caseParts[1]}-${caseParts[2]}-${caseParts[3]}` : null;
+      const throughCurrentCase = browserDiagnostics.catalogCaseResults.slice(0,
+        browserDiagnostics.catalogCaseResults.findIndex((item) => item.case === failure.case) + 1);
       const replacement = result?.queryResultCommitted === true && result.allCatalogImagesDecoded === true &&
         Array.isArray(result.decodedImages) && optimizedImageRequests.find((request) =>
-          request.case === failure.case && request.phase === "navigation" && request.finished === true &&
+          throughCurrentCase.some((item) => item.case === request.case) && request.phase === "navigation" && request.finished === true &&
           request.method === "GET" && request.resourceType === "image" && request.responseStatus === 200 &&
           request.optimizedImageSourcePath === failure.optimizedImageSourcePath &&
           request.searchQuery === failure.searchQuery && request.optimizedImageWidth !== failure.optimizedImageWidth &&
           result.decodedImages instanceof Array && result.decodedImages.some((source) =>
-            source?.sourcePath === request.optimizedImageSourcePath && source.optimizerWidth === request.optimizedImageWidth,
+            source?.sourcePath === request.optimizedImageSourcePath && source.optimizerWidth === request.optimizedImageWidth &&
+            source.optimizerQuality === request.searchQuery,
           ),
         );
       const isResponsiveImageReplacement = Boolean(
         replacement && targetCase && failure.failure === "net::ERR_ABORTED" &&
         failure.method === "GET" && failure.pathname === "/_next/image" && failure.resourceType === "image" &&
         failure.phase === "navigation" && failure.isNavigationRequest === false &&
+        failure.isRscRequest === false && failure.isPrefetchRequest === false &&
+        (failure.responseStatus === undefined || failure.responseStatus === 200) &&
         failure.initiatingDocumentPath === "/en/products" && failure.initiatingFixtureCase === targetCase &&
         typeof failure.optimizedImageSourcePath === "string" && /^\/assets\//.test(failure.optimizedImageSourcePath) &&
         typeof failure.optimizedImageWidth === "string" && /^\d{1,5}$/.test(failure.optimizedImageWidth) &&
@@ -407,8 +413,9 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
             replacementSourcePath: replacement.optimizedImageSourcePath,
             replacementWidth: replacement.optimizedImageWidth,
             replacementStatus: replacement.responseStatus,
+            servedInCase: replacement.case,
           },
-          reason: "The same catalog document completed and decoded a different optimizer width for the exact same local image before committing the search.",
+          reason: "The same catalog document decoded a different optimizer width for the exact same local image before committing the search. The browser received that exact source, width, and quality with a completed HTTP 200 in this isolated context.",
         });
         continue;
       }
