@@ -1,6 +1,6 @@
 # F01-F32 acceptance matrix
 
-Part of #127 and #139. Exactly 32 findings. Baseline `79df809db41ca824913719e91eaea4c5a3132fb4`. Final head/run ID: pending. No row is passing merely because implementation exists. Every ALREADY_FIXED/NOT_APPLICABLE disposition additionally requires current evidence and independent review.
+Part of #127 and #139. Exactly 32 findings. Baseline `79df809db41ca824913719e91eaea4c5a3132fb4`. The [PR #140 acceptance record](https://github.com/fantomx775/lamilia-lomi/pull/140) records outcomes and run IDs against the candidate SHA. Each disposition requires current evidence and independent review.
 
 | Finding | Issue / implementation owner | Change / diagnosis | Acceptance | Evidence required | Final status |
 | --- | --- | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ Part of #127 and #139. Exactly 32 findings. Baseline `79df809db41ca824913719e91e
 | F29 | #137 / admin | Owner created_at+id cursor pagination, authenticated private endpoint and52-row tied timestamp fixture; final runtime evidence pending | Owner can manage51+ creations; stable equal-timestamp pagination | Real fixture oldest edit/delete reload + next-page error/stranger denial; exact SHA/run/artifact pending | NOT RUN |
 | F30 | #138 / admin | Preparation/transfer/finalization phases and cancellation (worker targeted checks passed; final validation pending) | Admin checking/encoding/transfer/finalization real phases/cancel | Controlled slow encoder/transfer and remaining draft save; exact SHA/run/artifact pending | NOT RUN |
 | F31 | #138 / admin | Explicit retained/deleted/unknown outcomes and no redundant retransmission (worker targeted checks passed; final validation pending) | Explicit retained/deleted/uncertain assets; retry only save | Real Supabase upload/save-fail/object/id retained/no duplicate bytes/reload; separate local deleted; exact SHA/run/artifact pending | NOT RUN |
-| F32 | #138 / admin | Synchronous preflight/Save guard and submitted snapshot ownership (worker targeted checks passed; final validation pending) | Preflight/drop/save snapshot race cannot falsely mark unsent assets saved | Controlled dimensions/upload/Save delays + backend list after reload; exact SHA/run/artifact pending | NOT RUN |
+| F32 | #138 / admin | Synchronous preflight/Save guard and submitted snapshot ownership | The latest accepted cover reaches the submitted snapshot while a superseded preflight is held | Native image decode gate, dropped replacement, real Storage upload and Save response gate, exact database row and editor reload in `issue-127-admin-media.spec.ts` | See PR #140 |
 
 Cross-cutting acceptance: full final command gate, real isolated backend role/persistence tests, screenshots visually reviewed, independent complete diff review, current-SHA harness records, verify-pr, one non-draft PR and Project Review/issues OPEN. Physical-device testing is separately NOT RUN until executed; it does not substitute for or invalidate required local browser evidence.
 

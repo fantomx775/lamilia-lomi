@@ -115,6 +115,6 @@ The primary run selectors are the Playwright file and title below. “Shared/bro
 | F29 | `issue-127-owner-pagination.spec.ts` — `F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with access isolation` | `RUN_ISSUE_127_OWNER_E2E=1` |
 | F30 | `issue-127-admin-video.spec.ts` — multi-chunk PDF and actual 45-second video cancel/retry | `RUN_ISSUE_127_ADMIN_VIDEO_E2E=1` |
 | F31 | `issue-127-admin-media.spec.ts` — `F31 real cloud Save failure retains uploaded bytes for retry and reload` | `RUN_ISSUE_127_ADMIN_E2E=1`; separate #141 actual TUS Save regression is in the admin candidate worktree |
-| F32 | `product-editor-ux.spec.ts` — product editor save and submitted value cases | No dedicated F32 title/flag found; matrix still requires controlled upload/Save race evidence |
+| F32 | `issue-127-admin-media.spec.ts` — `F32 a late cover preflight cannot block or alter the submitted Save` | `RUN_ISSUE_127_ADMIN_E2E=1`, Chromium. Includes native image decode, real Storage and Server Action, and persistence readback. |
 
 The 365-test/69-file listing from `npx playwright test --config=playwright.ux127-supabase.config.ts --list` is collection evidence only. Flags and the F01-F32 map do not imply that a campaign ran or passed.
