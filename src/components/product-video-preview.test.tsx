@@ -74,6 +74,9 @@ describe("ProductVideoPreview", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
     expect(screen.getByRole("status")).toHaveTextContent("taking longer than usual");
+    fireEvent.stalled(video);
+    fireEvent.waiting(video);
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
   });
 
   it("starts the Retry deadline for native play events that bypass the custom Play button", async () => {
@@ -85,6 +88,21 @@ describe("ProductVideoPreview", () => {
     fireEvent.playing(video);
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+  });
+
+  it("keeps Retry available when native playback resumes without advancing from the saved position", async () => {
+    vi.useFakeTimers();
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    video.currentTime = 2;
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    fireEvent.timeUpdate(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+    video.currentTime = 2.2;
+    fireEvent.timeUpdate(video);
+    expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
   });
 
   it("cancels the slow playback deadline immediately when the custom Pause control is used", async () => {

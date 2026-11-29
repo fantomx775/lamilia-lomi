@@ -40,6 +40,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const alive = useRef(true);
   const playbackGeneration = useRef(0);
   const slowTimer = useRef<number | null>(null);
+  const attemptPosition = useRef(0);
   const [prepared, setPrepared] = useState(false);
   const [started, setStarted] = useState(false);
   const [retryGeneration, setRetryGeneration] = useState(0);
@@ -67,13 +68,15 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  function startSlowTimer(generation: number, restart = false) {
+  function startSlowTimer(generation: number, position: number, restart = false) {
     if (slowTimer.current !== null && !restart) return;
     if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+    attemptPosition.current = position;
     setSlow(false);
     slowTimer.current = window.setTimeout(() => {
       if (alive.current && playbackGeneration.current === generation) setSlow(true);
-      slowTimer.current = null;
+      // Keep this attempt marked as started after the deadline. Later stalled
+      // events must leave Retry available until progress or a user action.
     }, 20000);
   }
   function clearSlowTimer() {
@@ -85,13 +88,13 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     let element = player.current;
     if (!element) return;
     const generation = ++playbackGeneration.current;
-    startSlowTimer(generation, true);
     if (retry) {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
       // element and start its new ref synchronously within the Retry gesture.
       flushSync(() => {
         setPrepared(true);
+        setStarted(false);
         setState("loading");
         setRetryGeneration((current) => current + 1);
       });
@@ -101,6 +104,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       setPrepared(true);
       setState("loading");
     }
+    startSlowTimer(generation, element.currentTime, true);
     try { await element.play(); }
     catch (cause) {
       if (!alive.current || player.current !== element || generation !== playbackGeneration.current) return;
@@ -129,7 +133,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
             const element = event.currentTarget;
             if (slowTimer.current === null) {
               const generation = ++playbackGeneration.current;
-              startSlowTimer(generation);
+              startSlowTimer(generation, element.currentTime);
             }
             const generation = playbackGeneration.current;
             const initialTime = element.currentTime;
@@ -139,23 +143,20 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
               if (element.currentTime <= initialTime + 0.05) setState("waiting");
             }, 2_000);
           }}
-          onPlaying={(event) => {
-            if (event.currentTarget.currentTime > 0.05) { clearSlowTimer(); setState("playing"); }
-            else setState("loading");
-          }}
+          onPlaying={() => setState(started ? "playing" : "loading")}
           onTimeUpdate={(event) => {
-            if (event.currentTarget.currentTime > 0.05) {
+            if (event.currentTarget.currentTime > 0.05 && Math.abs(event.currentTarget.currentTime - attemptPosition.current) > 0.05) {
               clearSlowTimer();
               setStarted(true);
               setState("playing");
             }
           }}
-          onWaiting={() => {
-            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current);
+          onWaiting={(event) => {
+            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, event.currentTarget.currentTime);
             setState("waiting");
           }}
-          onStalled={() => {
-            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current);
+          onStalled={(event) => {
+            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, event.currentTarget.currentTime);
             setState("waiting");
           }}
           onPause={(event) => {
