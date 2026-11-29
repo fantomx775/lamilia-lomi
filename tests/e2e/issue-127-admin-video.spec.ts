@@ -430,9 +430,10 @@ test("UX11 Cancel then retry creates a new TUS target and saves only the matchin
     await controlIssue127TusGate("disarm", objectPrefix); gateArmed = false;
     await canceledTransport.stop(); canceledTransport = undefined;
 
-    const oldObject = await fixture.service.storage.from(first.bucket).exists(first.storagePath);
-    expect(oldObject.error).toBeNull();
-    expect(oldObject.data).toBe(false);
+    const oldObjectName = path.posix.basename(first.storagePath);
+    const oldObjects = await fixture.service.storage.from(first.bucket).list(path.posix.dirname(first.storagePath), { search: oldObjectName });
+    expect(oldObjects.error).toBeNull();
+    expect(oldObjects.data?.some((item) => item.name === oldObjectName)).toBe(false);
     const unsavedRow = await fixture.service.from("product_assets").select("id").eq("id", first.id).maybeSingle();
     expect(unsavedRow.error).toBeNull();
     expect(unsavedRow.data).toBeNull();
