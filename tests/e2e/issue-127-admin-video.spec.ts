@@ -439,9 +439,7 @@ test("UX11 Cancel then retry creates a new TUS target and saves only the matchin
 
     retryTransport = observeTus(page, "PATCH", objectPrefix); await retryTransport.routing;
     await controlIssue127TusGate("arm", objectPrefix, "PATCH"); gateArmed = true;
-    const second = await targetResponse(page, () => page.locator("#media-upload-public_download").setInputFiles({
-      name: "ux11-cancel-retry.pdf", mimeType: "application/pdf", buffer: pdf,
-    }));
+    const second = await targetResponse(page, () => section.getByRole("button", { name: "Ponów", exact: true }).click());
     assets.push(second);
     expect(second.id).not.toBe(first.id);
     expect(second.storagePath).not.toBe(first.storagePath);
