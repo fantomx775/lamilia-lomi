@@ -1,7 +1,13 @@
+/** @vitest-environment jsdom */
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { ProductVideoPreview } from "@/components/product-video-preview";
+
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("ProductVideoPreview", () => {
   it("shows an optimized product cover as a native poster and keeps the video controls", () => {
@@ -53,5 +59,43 @@ describe("ProductVideoPreview", () => {
     expect(markup).not.toContain("<video");
     expect(markup).toBe("");
     expect(markup).not.toContain("Public flipthrough video");
+  });
+
+  it("keeps one Retry deadline across loading-to-waiting transitions", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => new Promise<void>(() => {}));
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", title: "Flipthrough", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    fireEvent.click(screen.getByTestId("product-video-play"));
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    fireEvent.waiting(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("taking longer than usual");
+  });
+
+  it("starts the Retry deadline for native play events that bypass the custom Play button", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => new Promise<void>(() => {}));
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", title: "Flipthrough", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+  });
+
+  it("cancels the slow playback deadline immediately when the custom Pause control is used", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => new Promise<void>(() => {}));
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", title: "Flipthrough", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    fireEvent.click(screen.getByTestId("product-video-play"));
+    fireEvent.play(document.querySelector("video")!);
+    fireEvent.click(screen.getByTestId("product-video-pause"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
   });
 });

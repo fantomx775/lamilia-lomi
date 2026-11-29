@@ -1,7 +1,6 @@
 import { devices, expect, test, webkit, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { createServer, type Server } from "node:http";
 
 import { getSeedContentSnapshot } from "../../src/lib/local-content";
 import { serializeRichTextDocument } from "../../src/lib/rich-text";
@@ -15,8 +14,10 @@ test.setTimeout(180_000);
 type BrowserDiagnostics = {
   engine: string;
   consoleErrors: string[];
+  controlledMediaConsoleErrors: string[];
   pageErrors: string[];
   failedResponses: Array<{ url: string; status: number }>;
+  controlledMediaFailures: Array<{ path: string; status: number }>;
   failedRequests: Array<{ method: string; url: string; error: string | null; range: string | null }>;
 };
 
@@ -30,31 +31,42 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
   const runId = process.env.ISSUE_67_RUN_ID ?? `issue-67-${Date.now()}`;
   const mediaRunId = `${runId}-${testInfo.project.name}`.replace(/[^a-zA-Z0-9_-]/g, "_");
   const mediaDirectory = path.resolve("public/uploads", `issue-67-browser-${mediaRunId}`);
+  const productId = "67676767-6767-4676-8676-676767676767";
+  const videoDirectory = path.resolve("public/uploads", productId, "video");
+  const videoFile = path.join(videoDirectory, "source.mp4");
+  const controlledMediaPath = "/api/media/issue-67-video";
   const diagnostics: BrowserDiagnostics[] = [];
-  let videoServer: Server | undefined;
   let webkitBrowser: Awaited<ReturnType<typeof webkit.launch>> | undefined;
-  let webkitPlaybackVerified = false;
   let ownsMediaDirectory = false;
+  let ownsVideoDirectory = false;
+  const controlledMediaFailureActive = true;
+  const videoResponseLog: Array<{ engine: string; status: number; retry: "initial" | string; range: string | null }> = [];
 
   const recordDiagnostics = (target: Page, engine: string) => {
     const result: BrowserDiagnostics = {
       engine,
       consoleErrors: [],
+      controlledMediaConsoleErrors: [],
       pageErrors: [],
       failedResponses: [],
+      controlledMediaFailures: [],
       failedRequests: [],
     };
     diagnostics.push(result);
     target.on("console", (message) => {
-      if (message.type() === "error") result.consoleErrors.push(message.text());
+      if (message.type() === "error") {
+        if (controlledMediaFailureActive && /failed to load resource:.*404/i.test(message.text())) result.controlledMediaConsoleErrors.push("controlled local video 404");
+        else result.consoleErrors.push(message.text());
+      }
     });
     target.on("pageerror", (error) => result.pageErrors.push(error.message));
     target.on("response", (response) => {
+      const url = new URL(response.url());
+      if (url.pathname === controlledMediaPath) videoResponseLog.push({ engine, status: response.status(), retry: url.searchParams.get("retry") ?? "initial", range: response.request().headers()["range"] ?? null });
       if (response.status() >= 400) {
-        result.failedResponses.push({
-          url: new URL(response.url()).origin + new URL(response.url()).pathname,
-          status: response.status(),
-        });
+        const pathOnly = url.origin + url.pathname;
+        if (controlledMediaFailureActive && url.pathname === controlledMediaPath && response.status() === 404) result.controlledMediaFailures.push({ path: url.pathname, status: 404 });
+        else result.failedResponses.push({ url: pathOnly, status: response.status() });
       }
     });
     target.on("requestfailed", (request) => {
@@ -83,7 +95,6 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
 
     const snapshot = getSeedContentSnapshot();
     const sourceProduct = structuredClone(snapshot.products[0]);
-    const productId = "67676767-6767-4676-8676-676767676767";
     const product = {
       ...sourceProduct,
       id: productId,
@@ -104,13 +115,15 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
     };
 
     if (fs.existsSync(mediaDirectory)) throw new Error("The unique Issue 67 media fixture directory already exists.");
+    if (fs.existsSync(videoDirectory)) throw new Error("The unique Issue 67 video fixture directory already exists.");
     fs.mkdirSync(mediaDirectory, { recursive: true });
+    fs.mkdirSync(videoDirectory, { recursive: true });
     ownsMediaDirectory = true;
+    ownsVideoDirectory = true;
     const fixtureDirectory = path.resolve("tests/e2e/fixtures/issue-60/assets");
     const coverFile = path.join(mediaDirectory, "cover.svg");
     fs.copyFileSync(path.join(fixtureDirectory, "cover.svg"), coverFile);
-    const videoFile = path.join(mediaDirectory, "source.mp4");
-    fs.copyFileSync(path.resolve("tests/e2e/fixtures/issue-127/flower.mp4"), videoFile);
+    const fixtureVideoFile = path.resolve("tests/e2e/fixtures/issue-127/flower.mp4");
 
     const galleryAssets: ProductAsset[] = [];
     for (const [index, image] of frog.images.entries()) {
@@ -146,34 +159,13 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
       title: frog.cover.alt,
     };
 
-    const videoSize = fs.statSync(videoFile).size;
-    videoServer = createServer((request, response) => {
-      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
-      const start = range ? Number(range[1]) : 0;
-      const end = range && range[2] ? Math.min(Number(range[2]), videoSize - 1) : videoSize - 1;
-      if (start > end || start >= videoSize) {
-        response.writeHead(416, { "Content-Range": `bytes */${videoSize}` });
-        response.end();
-        return;
-      }
-      response.writeHead(range ? 206 : 200, {
-        "Content-Type": "video/mp4",
-        "Content-Length": end - start + 1,
-        "Accept-Ranges": "bytes",
-        ...(range ? { "Content-Range": `bytes ${start}-${end}/${videoSize}` } : {}),
-      });
-      fs.createReadStream(videoFile, { start, end }).pipe(response);
-    });
-    await new Promise<void>((resolve) => videoServer!.listen(0, "127.0.0.1", resolve));
-    const address = videoServer.address();
-    if (!address || typeof address === "string") throw new Error("The local video range server did not bind.");
-
     const videoAsset: ProductAsset = {
       id: "issue-67-video",
       productId,
       kind: "video",
       bucket: "public-media",
-      path: `http://127.0.0.1:${address.port}/video.mp4`,
+      path: controlledMediaPath,
+      storagePath: `/uploads/${productId}/video/source.mp4`,
       filename: frog.video.title,
       contentType: "video/mp4",
       sortOrder: 0,
@@ -234,10 +226,25 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
     await video.scrollIntoViewIfNeeded();
     await saveScreenshot(page, `video-poster-${testInfo.project.name}`);
 
-    await video.evaluate(async (element) => {
-      await (element as HTMLVideoElement).play();
-    });
-    await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).currentTime), { timeout: 20_000 }).toBeGreaterThan(0.2);
+    await expect(page.getByRole("button", { name: "Retry video" })).toBeVisible({ timeout: 20_000 });
+    await expect.poll(() => desktopOrPixelDiagnostics.controlledMediaFailures.length).toBeGreaterThan(0);
+    fs.copyFileSync(fixtureVideoFile, videoFile);
+    await page.getByRole("button", { name: "Retry video" }).click();
+    try {
+      await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).currentTime), { timeout: 20_000 }).toBeGreaterThan(0.2);
+    } catch (error) {
+      const playerState = await video.evaluate((element) => {
+        const player = element as HTMLVideoElement;
+        return { currentTime: player.currentTime, readyState: player.readyState, networkState: player.networkState, errorCode: player.error?.code ?? null, paused: player.paused, source: new URL(player.currentSrc).pathname };
+      }).catch(() => null);
+      await testInfo.attach("local-video-retry-diagnostic", { body: JSON.stringify({ playerState, videoResponseLog }, null, 2), contentType: "application/json" });
+      throw error;
+    }
+    const desktopVideoResponses = videoResponseLog.filter((item) => item.engine === testInfo.project.name);
+    expect(desktopVideoResponses.some((item) => item.status === 404 && item.retry === "initial")).toBe(true);
+    const firstControlledFailure = desktopVideoResponses.findIndex((item) => item.status === 404 && item.retry === "initial");
+    expect(firstControlledFailure).toBeGreaterThanOrEqual(0);
+    expect(desktopVideoResponses.slice(firstControlledFailure + 1).some((item) => [200, 206].includes(item.status) && item.retry === "initial")).toBe(true);
     await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).seekable.length), { timeout: 20_000 }).toBeGreaterThan(0);
     await saveScreenshot(page, `video-playing-${testInfo.project.name}`);
     await video.evaluate((element) => (element as HTMLVideoElement).pause());
@@ -315,13 +322,13 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
       expect(await webkitVideo.evaluate((element) => (element as HTMLVideoElement).paused && (element as HTMLVideoElement).currentTime === 0)).toBe(true);
       await webkitVideo.scrollIntoViewIfNeeded();
       await saveScreenshot(webkitPage, "video-poster-webkit-iphone");
-      await webkitVideo.evaluate(async (element) => {
-        await (element as HTMLVideoElement).play();
-      });
+      await expect(webkitPage.getByTestId("product-video-play")).toBeVisible();
+      await webkitPage.getByTestId("product-video-play").click();
       await expect.poll(() => webkitVideo.evaluate((element) => (element as HTMLVideoElement).currentTime), { timeout: 20_000 }).toBeGreaterThan(0.2);
       expect(await webkitVideo.evaluate((element) => (element as HTMLVideoElement).error)).toBeNull();
       expect(await webkitVideo.evaluate((element) => (element as HTMLVideoElement).readyState)).toBeGreaterThanOrEqual(2);
-      webkitPlaybackVerified = true;
+      const webkitVideoResponses = videoResponseLog.filter((item) => item.engine === "webkit-iphone-13");
+      expect(webkitVideoResponses.some((item) => [200, 206].includes(item.status) && item.retry === "initial")).toBe(true);
       await saveScreenshot(webkitPage, "video-playing-webkit-iphone");
       await webkitVideo.evaluate((element) => (element as HTMLVideoElement).pause());
       expect(await webkitPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -329,30 +336,26 @@ test("Issue 67 shows a native cover poster and plays the bundled local video", a
       expect(webkitDiagnostics.consoleErrors).toEqual([]);
       expect(webkitDiagnostics.pageErrors).toEqual([]);
       expect(webkitDiagnostics.failedResponses).toEqual([]);
-      // WebKit cancels and replaces native media reads while probing and
-      // starting playback. Successful time progression above is still required;
-      // only GETs for this owned video server are classified, with a valid
-      // byte-range header when present (the first native probe can omit it).
-      const expectedVideoFetchCancellation = (item: BrowserDiagnostics["failedRequests"][number]) =>
-        webkitPlaybackVerified && item.method === "GET" && item.url === videoAsset.path &&
-        item.error === "Load request cancelled" && (item.range === null || /^bytes=\d+-\d*$/.test(item.range));
-      expect(webkitDiagnostics.failedRequests.filter((item) => !expectedVideoFetchCancellation(item))).toEqual([]);
+      const expectedWebkitMediaCancellation = (request: BrowserDiagnostics["failedRequests"][number]) => request.method === "GET" && request.url.endsWith(controlledMediaPath) && request.error === "Load request cancelled" && (request.range === null || /^bytes=\d+-\d*$/.test(request.range));
+      expect(webkitDiagnostics.failedRequests.filter((request) => !expectedWebkitMediaCancellation(request))).toEqual([]);
     }
 
     expect(desktopOrPixelDiagnostics.consoleErrors).toEqual([]);
     expect(desktopOrPixelDiagnostics.pageErrors).toEqual([]);
     expect(desktopOrPixelDiagnostics.failedResponses).toEqual([]);
+    expect(desktopOrPixelDiagnostics.controlledMediaFailures.length).toBeGreaterThan(0);
+    expect(desktopOrPixelDiagnostics.controlledMediaFailures.every((item) => item.path === controlledMediaPath && item.status === 404)).toBe(true);
+    expect(desktopOrPixelDiagnostics.controlledMediaConsoleErrors.length).toBeGreaterThan(0);
     expect(desktopOrPixelDiagnostics.failedRequests.filter((item) => !item.error?.includes("ERR_ABORTED"))).toEqual([]);
   } finally {
     if (webkitBrowser) await webkitBrowser.close();
-    videoServer?.closeAllConnections();
-    if (videoServer) await new Promise<void>((resolve, reject) => videoServer!.close((error) => error ? reject(error) : resolve()));
     if (ownsMediaDirectory) fs.rmSync(mediaDirectory, { recursive: true, force: true });
+    if (ownsVideoDirectory) fs.rmSync(videoDirectory, { recursive: true, force: true });
     if (originalStore) fs.writeFileSync(store, originalStore);
     else if (fs.existsSync(store)) fs.unlinkSync(store);
     fs.mkdirSync(path.dirname(evidenceDirectory), { recursive: true });
     fs.mkdirSync("test-results", { recursive: true });
-    fs.writeFileSync(path.join("test-results", `issue-67-diagnostics-${runId}-${testInfo.project.name}.json`), JSON.stringify({ runId, diagnostics }, null, 2));
+    fs.writeFileSync(path.join("test-results", `issue-67-diagnostics-${runId}-${testInfo.project.name}.json`), JSON.stringify({ runId, diagnostics, videoResponseLog }, null, 2));
     release();
   }
 });

@@ -39,6 +39,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const player = useRef<HTMLVideoElement>(null);
   const alive = useRef(true);
   const playbackGeneration = useRef(0);
+  const slowTimer = useRef<number | null>(null);
   const [prepared, setPrepared] = useState(false);
   const [started, setStarted] = useState(false);
   const [retryGeneration, setRetryGeneration] = useState(0);
@@ -47,7 +48,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const label = publicImageAlt(video.title, "Inside the book: flip-through preview");
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; playbackGeneration.current += 1; };
+    return () => { alive.current = false; playbackGeneration.current += 1; if (slowTimer.current !== null) window.clearTimeout(slowTimer.current); };
   }, []);
   const prepare = () => {
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
@@ -66,15 +67,25 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
-    if (state !== "loading" && state !== "waiting") return;
-    const timer = window.setTimeout(() => setSlow(true), 20000);
-    return () => { window.clearTimeout(timer); setSlow(false); };
-  }, [state]);
+  function startSlowTimer(generation: number, restart = false) {
+    if (slowTimer.current !== null && !restart) return;
+    if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+    setSlow(false);
+    slowTimer.current = window.setTimeout(() => {
+      if (alive.current && playbackGeneration.current === generation) setSlow(true);
+      slowTimer.current = null;
+    }, 20000);
+  }
+  function clearSlowTimer() {
+    if (slowTimer.current !== null) window.clearTimeout(slowTimer.current);
+    slowTimer.current = null;
+    setSlow(false);
+  }
   async function play(retry = false) {
     let element = player.current;
     if (!element) return;
     const generation = ++playbackGeneration.current;
+    startSlowTimer(generation, true);
     if (retry) {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
@@ -96,6 +107,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       // pause()/load() deliberately reject a pending play promise with AbortError.
       // The rejection can arrive before the queued native pause event.
       const interrupted = cause instanceof DOMException && cause.name === "AbortError" && element.paused;
+      clearSlowTimer();
       setState(interrupted ? "paused" : "error");
     }
   }
@@ -115,6 +127,10 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           aria-label={label}
           onPlay={(event) => {
             const element = event.currentTarget;
+            if (slowTimer.current === null) {
+              const generation = ++playbackGeneration.current;
+              startSlowTimer(generation);
+            }
             const generation = playbackGeneration.current;
             const initialTime = element.currentTime;
             setState("loading");
@@ -123,24 +139,35 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
               if (element.currentTime <= initialTime + 0.05) setState("waiting");
             }, 2_000);
           }}
-          onPlaying={() => setState("playing")}
+          onPlaying={(event) => {
+            if (event.currentTarget.currentTime > 0.05) { clearSlowTimer(); setState("playing"); }
+            else setState("loading");
+          }}
           onTimeUpdate={(event) => {
             if (event.currentTarget.currentTime > 0.05) {
+              clearSlowTimer();
               setStarted(true);
               setState("playing");
             }
           }}
-          onWaiting={() => setState("waiting")}
-          onStalled={() => setState("waiting")}
+          onWaiting={() => {
+            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current);
+            setState("waiting");
+          }}
+          onStalled={() => {
+            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current);
+            setState("waiting");
+          }}
           onPause={(event) => {
             // A queued pause from load()/an earlier attempt can arrive after a
             // newer play() already resumed this same native element.
-            if (!event.currentTarget.paused) return;
+            if (!event.currentTarget.paused || player.current !== event.currentTarget) return;
             playbackGeneration.current += 1;
+            clearSlowTimer();
             setState((current) => current === "error" ? current : "paused");
           }}
-          onEnded={() => { playbackGeneration.current += 1; setState("paused"); }}
-          onError={() => { playbackGeneration.current += 1; setState("error"); }}
+          onEnded={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; clearSlowTimer(); setState("paused"); }}
+          onError={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; clearSlowTimer(); setState("error"); }}
         >
           Your browser does not support the video tag.
         </video>
@@ -153,6 +180,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
         {state === "loading" || state === "waiting" ? <div className="pointer-events-none absolute inset-x-3 top-3 rounded-lg bg-white/95 p-3 text-center text-sm shadow-sm" role="status">{slow ? "This is taking longer than usual. Check your connection or retry." : "Preparing video..."}</div> : null}
         {state === "loading" || state === "waiting" ? <button type="button" data-testid="product-video-pause" className="absolute bottom-12 left-1/2 min-h-11 -translate-x-1/2 rounded-md bg-white px-4 font-medium shadow-sm" onClick={() => {
           playbackGeneration.current += 1;
+          clearSlowTimer();
           player.current?.pause();
           setState("paused");
         }}>Pause preview</button> : null}
