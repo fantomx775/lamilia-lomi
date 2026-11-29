@@ -24,6 +24,45 @@ async function settleVisibleImages(page: Page) {
             .map(img => img.decode()));
     });
 }
+function optimizedImageDetails(raw: string, origin: string) {
+    try {
+        const url = new URL(raw, origin);
+        if (url.origin !== origin || url.pathname !== '/_next/image') return null;
+        const rawSource = url.searchParams.get('url');
+        if (!rawSource) return null;
+        const source = new URL(rawSource, origin);
+        if (source.origin !== origin) return null;
+        return { sourcePath: source.pathname, width: url.searchParams.get('w'), quality: url.searchParams.get('q') };
+    } catch { return null; }
+}
+async function captureImageDecodeEvidence(page: Page, checkpoint: string, origin: string) {
+    return page.locator('img').evaluateAll((images, args) => images
+        .filter((img): img is HTMLImageElement => img instanceof HTMLImageElement)
+        .map(img => {
+            const details = (raw: string) => {
+                try {
+                    const url = new URL(raw, args.origin);
+                    if (url.origin !== args.origin || url.pathname !== '/_next/image') return null;
+                    const rawSource = url.searchParams.get('url');
+                    if (!rawSource) return null;
+                    const source = new URL(rawSource, args.origin);
+                    if (source.origin !== args.origin) return null;
+                    return { sourcePath: source.pathname, width: url.searchParams.get('w'), quality: url.searchParams.get('q') };
+                } catch { return null; }
+            };
+            const box = img.getBoundingClientRect();
+            return {
+                checkpoint: args.checkpoint,
+                source: details(img.src),
+                current: details(img.currentSrc),
+                currentSrcPath: (() => { try { return new URL(img.currentSrc, args.origin).pathname; } catch { return null; } })(),
+                complete: img.complete,
+                naturalWidth: img.naturalWidth,
+                naturalHeight: img.naturalHeight,
+                visible: box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth,
+            };
+        }), { checkpoint, origin });
+}
 for (const journey of ['catalog', 'product', 'about'] as const)
     test(`production navigation ${journey}`, async ({ browser }, info) => {
         test.skip(process.env.RUN_UX127_BENCHMARK !== '1', 'Separate controlled production benchmark, not the functional E2E gate');
@@ -48,6 +87,9 @@ for (const journey of ['catalog', 'product', 'about'] as const)
             let lastNetworkActivity = roundStartedAt;
             let eventCount = 0;
             const recentNetworkEvents: Array<Record<string, unknown>> = [];
+            const imageNetworkEvidence: Array<Record<string, unknown>> = [];
+            const imageEvidenceByRequest = new WeakMap<Request, Record<string, unknown>>();
+            const imageDecodeEvidence: Array<Record<string, unknown>> = [];
             const requestProjection = (request: Request) => {
                 const headers = request.headers();
                 return { method: request.method(), path: diagnosticPath(request.url()), resource: request.resourceType(),
@@ -61,16 +103,27 @@ for (const journey of ['catalog', 'product', 'about'] as const)
             const observedFailures: Array<Record<string, unknown>> = [];
             page.on('request', request => {
                 pendingRequests.set(request, { startedAt: Date.now(), responseStatus: null }); networkEvent('request', request);
+                const optimized = optimizedImageDetails(request.url(), origin);
+                if (optimized) {
+                    const evidence: Record<string, unknown> = { phase, method: request.method(), resource: request.resourceType(), ...optimized, responseStatus: null, terminal: 'pending', errorText: null };
+                    imageEvidenceByRequest.set(request, evidence);
+                    imageNetworkEvidence.push(evidence);
+                }
                 const headers = request.headers();
                 const prefetch = new URL(request.url()).origin === origin && request.resourceType() === 'fetch' && headers.rsc === '1' && (headers['next-router-prefetch'] === '1' || Boolean(headers['next-router-segment-prefetch']));
                 if (!prefetch) inFlight.add(request);
             });
-            page.on('requestfinished', request => { networkEvent('requestfinished', request); inFlight.delete(request); pendingRequests.delete(request); });
+            page.on('requestfinished', request => { networkEvent('requestfinished', request); inFlight.delete(request); pendingRequests.delete(request);
+                const evidence = imageEvidenceByRequest.get(request); if (evidence) evidence.terminal = 'finished';
+            });
             page.on('requestfailed', request => {
                 networkEvent('requestfailed', request); pendingRequests.delete(request);
                 inFlight.delete(request); const url = new URL(request.url()); const headers = request.headers();
-                const imageSource = url.pathname === '/_next/image' ? new URL(url.searchParams.get('url') ?? '/', origin).pathname : undefined;
-                observedFailures.push({ method: request.method(), path: url.pathname, imageSource, resource: request.resourceType(), error: 'requestfailed event', phase, rsc: headers.rsc === '1', prefetch: headers['next-router-prefetch'] === '1' || Boolean(headers['next-router-segment-prefetch']) });
+                const imageDetails = optimizedImageDetails(request.url(), origin);
+                const errorText = request.failure()?.errorText ?? null;
+                const evidence = imageEvidenceByRequest.get(request);
+                if (evidence) { evidence.terminal = 'failed'; evidence.errorText = errorText; }
+                observedFailures.push({ method: request.method(), path: url.pathname, imageSource: imageDetails?.sourcePath, ...imageDetails, resource: request.resourceType(), error: errorText ?? 'requestfailed event', phase, rsc: headers.rsc === '1', prefetch: headers['next-router-prefetch'] === '1' || Boolean(headers['next-router-segment-prefetch']) });
             });
             const readinessSnapshots: Array<Record<string, unknown>> = [];
             let lastDrainFailure: { status: 'FAIL'; stage: string } | undefined;
@@ -80,7 +133,7 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                 fs.writeFileSync(path.resolve(process.env.UX127_BENCHMARK_RESULTS!, `diagnostic-${info.project.name}-${journey}-${round}.json`), JSON.stringify({
                     status: 'DIAGNOSTIC_ONLY', testedSha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.env.UX127_APP_WORKTREE, encoding: 'utf8' }).trim(),
                     runId: process.env.UX127_BENCHMARK_RUN_ID, project: info.project.name, journey, round, phase, pagePath: diagnosticPath(page.url()), drainFailure: lastDrainFailure, readinessSnapshots,
-                    failures, observedFailures, nonprefetchInFlight: inFlight.size, allPendingCount: pendingRequests.size,
+                    failures, observedFailures, imageNetworkEvidence, imageDecodeEvidence, nonprefetchInFlight: inFlight.size, allPendingCount: pendingRequests.size,
                     pendingRequests: [...pendingRequests].slice(0, 100).map(([request, state]) => ({ ...requestProjection(request), ageMs: now - state.startedAt, responseStatus: state.responseStatus })),
                     truncatedPendingCount: Math.max(0, pendingRequests.size - 100), lastNetworkActivityMsAgo: now - lastNetworkActivity, networkEventCount: eventCount, recentNetworkEvents,
                     unresolved: network?.unresolved.map(item => ({ method: item.method, path: item.path, resource: item.resource, error: 'unresolved network failure' })),
@@ -123,7 +176,9 @@ for (const journey of ['catalog', 'product', 'about'] as const)
             page.on('pageerror', () => failures.push({ type: 'pageerror', message: 'Browser page exception', path: diagnosticPath(page.url()) }));
             page.on('console', m => { if (m.type() === 'error')
                 failures.push({ type: 'console', message: 'Browser console error', path: diagnosticPath(m.location().url) }); });
-            page.on('response', r => { const state = pendingRequests.get(r.request()); if (state) state.responseStatus = r.status(); networkEvent('response', r.request()); if (r.status() >= 400)
+            page.on('response', r => { const state = pendingRequests.get(r.request()); if (state) state.responseStatus = r.status();
+                const imageEvidence = imageEvidenceByRequest.get(r.request()); if (imageEvidence) imageEvidence.responseStatus = r.status();
+                networkEvent('response', r.request()); if (r.status() >= 400)
                 failures.push({ type: 'http', path: new URL(r.url()).pathname, status: r.status() }); });
             try {
             // CDP throttling preserves browser cache, unlike page.route(), which disables it.
@@ -166,6 +221,7 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                 await page.mouse.move(box.x + Math.min(box.width / 2, 40), box.y + Math.min(box.height / 2, 30));
                 await page.waitForTimeout(180);
                 phase = 'pre-pointer-readiness'; await drain();
+                imageDecodeEvidence.push(...await captureImageDecodeEvidence(page, `${cache}-source-drained`, origin));
                 const now = Date.now();
                 readinessSnapshots.push({ cache, path: diagnosticPath(page.url()), nonprefetchInFlight: inFlight.size,
                     pending: [...pendingRequests].slice(0, 100).map(([request, state]) => ({ ...requestProjection(request), ageMs: now - state.startedAt, responseStatus: state.responseStatus })),
@@ -215,7 +271,9 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                 await expect(page).toHaveURL(destination);
                 await expect(page.locator('main h1')).toBeVisible();
                 await page.waitForFunction(() => Boolean(window.__uxProbe && window.__uxProbe.completed !== null));
-                phase = 'destination'; writeDiagnostic();
+                phase = 'destination';
+                imageDecodeEvidence.push(...await captureImageDecodeEvidence(page, `${cache}-destination-committed`, origin));
+                writeDiagnostic();
                 await observer.assertDestination(page, { expectedUrl: destination, assertions: [{ name: 'Exact production destination and visible useful content', status: 'PASS', details: 'Exact URL and paint-stable main heading asserted after a trusted pointer press.' }] });
                 const metrics = await page.evaluate(() => window.__uxProbe);
                 samples.push({ testedSha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: process.env.UX127_APP_WORKTREE, encoding: 'utf8' }).trim(), runId: process.env.UX127_BENCHMARK_RUN_ID, inputModel: 'controlled 50ms mouse pointer press on desktop/mobile viewport emulation, not physical touch', browserVersion: browser.version(), backend: 'isolated Supabase', runtime: 'next start production + owned HTTPS proxy', network: { latencyMs: 120, downloadBytesPerSecond: 1250000, uploadBytesPerSecond: 125000 }, cacheDefinition: cache === 'cold' ? 'fresh browser context; normal prefetch allowed' : 'same context repeat after full document navigation; browser HTTP cache available; router cache retention not claimed', completionDefinition: 'destination h1 paint-stable for two frames with no route fallback/aria-busy; not full media completion', journey, round, requestedRounds, cache, project: info.project.name, viewport: await page.viewportSize(), metrics, failures: [...failures] });
