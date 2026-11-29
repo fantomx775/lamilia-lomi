@@ -4,6 +4,8 @@ Plan wymaga podstawienia zatwierdzonego SHA kandydata i odczytu aktualnego stanu
 
 Odczyt produkcyjnego Supabase z 29 listopada 2026 wykazał 37 wersji w historii. Jedyna dodatkowa wersja w repozytorium to `20261121202803`. Produkcja w chwili odczytu nie miała kolumn wymiarów ani pięcioargumentowego `community_finalize_upload`.
 
+Polecenia z `--linked` poniżej używają Supabase CLI v2. Przed połączeniem sprawdź wersję przez `supabase --version`.
+
 1. **Bramki przed wydaniem.** W PR zapisz wyniki F01–F32, CI, niezależnego review, benchmarku, testów i odbioru przeglądarkowego z SHA końcowego kandydata. Upewnij się, że zajęty jest właściwy PR i że bieżąca baza jest zgodna z bazą review. W `verify-pr 140` rozlicz każdy zgłoszony brak.
 2. **Migracja po zgodzie na Production.** Z katalogu przypiętego do zatwierdzonego SHA potwierdź docelowy projekt Supabase i gotowość backupu/PITR. Uruchom `supabase migration list --linked` i `supabase db push --dry-run --linked`. Jeśli plan zawiera tylko oczekiwaną `20261121202803_community_artwork_dimensions`, uruchom `supabase db push --linked`. Gdy migracja jest już zapisana, potwierdź jej stan w historii i schemacie. Po wykonaniu potwierdź obie kolumny nullable, ograniczenie pary wymiarów, oba overloady `community_finalize_upload` oraz ograniczenie nowego overloadu do `service_role`. Sprawdź odczyt Clubu z dotychczasowego deploymentu i dołącz aktualne dowody migracyjne do rekordu v1 PR.
 3. **Merge po odrębnej zgodzie.** Po `node scripts/agent-harness.mjs verify-pr 140` z wynikiem `READY_FOR_MERGE` uruchom `node scripts/agent-harness.mjs deliver-pr 140`. Harness ponownie sprawdzi SHA, bazę i reguły GitHub, a następnie wykona zwykły merge. Vercel Git integration zbuduje Production z merge SHA.
