@@ -87,15 +87,26 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                     typedNextCancellations: network?.expectedNextCancellations.length,
                 }, null, 2));
             };
-            const drain = async () => {
+            const drain = async (scope: 'non-prefetch' | 'before-reset' = 'non-prefetch') => {
                 let stage = 'visible-image-decode';
                 try {
                     // Public readiness: networkidle is discouraged by Playwright and
                     // includes genuine background Next partial prefetch. Those requests
                     // remain observed/typed below; no failure is waived by readiness.
                     await settleVisibleImages(page);
-                    stage = 'nonprefetch-inflight';
-                    await expect.poll(() => inFlight.size, { timeout: 15_000, message: 'Actual non-prefetch requests must settle before sample reset/teardown' }).toBe(0);
+                    if (scope === 'before-reset') {
+                        // The driver performs a full document navigation between
+                        // samples. Let background prefetch and any scripts it
+                        // schedules finish before that synthetic reset. This
+                        // barrier is outside the measured pointer interval.
+                        stage = 'all-requests-before-reset';
+                        await expect.poll(() => pendingRequests.size === 0 && Date.now() - lastNetworkActivity >= 250, {
+                            timeout: 15_000, message: 'All requests must settle before the benchmark resets the document',
+                        }).toBe(true);
+                    } else {
+                        stage = 'nonprefetch-inflight';
+                        await expect.poll(() => inFlight.size, { timeout: 15_000, message: 'Actual non-prefetch requests must settle before pointer measurement' }).toBe(0);
+                    }
                 } catch (cause) {
                     // Preserve the actual pending set BEFORE any context/page teardown.
                     try { writeDiagnostic(undefined, { status: 'FAIL', stage }); persist(); }
@@ -205,7 +216,7 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                 persist(); writeDiagnostic();
                 await info.attach(token + '.json', { body: JSON.stringify(samples.at(-1), null, 2), contentType: 'application/json' });
                 expect.soft(failures, 'Unexpected page/console/HTTP failures; collect remaining otherwise-ready samples, overall benchmark remains FAIL').toEqual([]);
-                phase = 'sample-drain'; await drain();
+                phase = 'sample-drain'; await drain('before-reset');
                 if (round === 0)
                     await page.screenshot({ path: info.outputPath(`${journey}-${cache}.png`), animations: 'disabled' });
             }
