@@ -118,4 +118,38 @@ describe("flip-through recovery", () => {
     expect(screen.queryByRole("status")).toBeNull();
     pause.mockRestore(); load.mockRestore();
   });
+  it("keeps a staged retry idle through hover, focus, and another native error until explicit Retry", async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+    const { container } = render(<ProductVideoPreview video={{ path: "/sample.mp4", contentType: "video/mp4" }} poster="/cover.png" />);
+    const original = container.querySelector("video")!;
+
+    fireEvent.error(original);
+    const staged = container.querySelector("video")!;
+    expect(staged).not.toBe(original);
+    expect(staged).toHaveAttribute("preload", "none");
+    expect(play).not.toHaveBeenCalled();
+
+    fireEvent.pointerEnter(staged.parentElement!);
+    fireEvent.focus(staged.parentElement!);
+    expect(staged).toHaveAttribute("preload", "none");
+    expect(play).not.toHaveBeenCalled();
+
+    fireEvent.error(staged);
+    expect(container.querySelector("video")).toBe(staged);
+    expect(staged).toHaveAttribute("preload", "none");
+    expect(screen.getByRole("alert")).toHaveTextContent("could not be played");
+
+    fireEvent.pointerEnter(staged.parentElement!);
+    fireEvent.focus(staged.parentElement!);
+    expect(staged).toHaveAttribute("preload", "none");
+    expect(play).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry video" }));
+    const retried = container.querySelector("video")!;
+    expect(retried).not.toBe(staged);
+    expect(retried).toHaveAttribute("preload", "metadata");
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  });
 });

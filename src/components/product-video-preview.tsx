@@ -36,10 +36,11 @@ export function ProductVideoPreview({
 }
 
 function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc: string }) {
+  type RetryStageState = "not-staged" | "prepared" | "failed";
   const player = useRef<HTMLVideoElement>(null);
   const alive = useRef(true);
   const playbackGeneration = useRef(0);
-  const retryElementPrepared = useRef(false);
+  const retryStage = useRef<RetryStageState>("not-staged");
   const playRequested = useRef(false);
   const slowTimer = useRef<number | null>(null);
   const attemptPosition = useRef(0);
@@ -55,6 +56,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     return () => { alive.current = false; playbackGeneration.current += 1; if (slowTimer.current !== null) window.clearTimeout(slowTimer.current); };
   }, []);
   const prepare = () => {
+    if (retryStage.current !== "not-staged") return;
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (!connection?.saveData) setPrepared(true);
   };
@@ -63,6 +65,10 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     if (!element || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
+        if (retryStage.current !== "not-staged") {
+          observer.disconnect();
+          return;
+        }
         const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
         if (!connection?.saveData) setPrepared(true);
         observer.disconnect();
@@ -98,11 +104,21 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     seeking.current = false;
   }
   function stageRetryElement(element: HTMLVideoElement) {
+    if (retryStage.current === "prepared") {
+      // A second native error belongs to the staged, preload=none element.
+      // Leave it mounted and idle until the user explicitly retries.
+      retryStage.current = "failed";
+      releaseVideoResource(element);
+      setPrepared(false);
+      setState("error");
+      return;
+    }
+    if (retryStage.current === "failed") return;
     // Keep Retry's user gesture for play() on an already-mounted element.
     // Releasing the failed native resource before replacing it also avoids
     // WebKit retaining the old pipeline when Storage has recovered.
     releaseVideoResource(element);
-    retryElementPrepared.current = true;
+    retryStage.current = "prepared";
     setPrepared(false);
     setStarted(false);
     setRetryGeneration((current) => current + 1);
@@ -117,7 +133,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     if (!element) return;
     const generation = ++playbackGeneration.current;
     playRequested.current = true;
-    if (retry && !retryElementPrepared.current) {
+    if (retry && retryStage.current !== "prepared") {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
       // element and release its failed resource before starting a fresh ref in
@@ -132,8 +148,9 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       });
       element = player.current;
       if (!element) return;
+      retryStage.current = "not-staged";
     } else if (retry) {
-      retryElementPrepared.current = false;
+      retryStage.current = "not-staged";
       setPrepared(true);
       setStarted(false);
       setState("loading");
@@ -175,7 +192,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           onPlay={(event) => {
             const element = event.currentTarget;
             if (player.current !== element) return;
-            retryElementPrepared.current = false;
+            retryStage.current = "not-staged";
             playRequested.current = true;
             if (slowTimer.current === null) {
               const generation = ++playbackGeneration.current;
