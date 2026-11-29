@@ -1,6 +1,6 @@
 // Real isolated admin encoder recovery and multi-chunk transport regression.
 // Fixture generation, test collection and executed browser outcomes are separate evidence.
-import { expect, test, type Page, type Request as BrowserRequest, type Response as BrowserResponse } from "@playwright/test";
+import { expect, test, type Page, type Request as BrowserRequest, type Response as BrowserResponse, type Route } from "@playwright/test";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -31,7 +31,7 @@ function observeTus(page: Page, gatedMethod: "POST" | "PATCH", objectPrefix: str
   const digest = createHash("sha256");
   let postCount = 0;
   const records: Array<{ method: string; status: number; bytes: number }> = [];
-  const transfers: Array<{ method: string; offset: number | null; bytes: number }> = [];
+  const transfers: Array<{ method: string; offset: number | null; bytes: number; objectName: string | null }> = [];
   let browserBodyHashComplete = true;
   const pending = new Set<BrowserRequest>();
   const fault = (message: string) => {
@@ -56,7 +56,8 @@ function observeTus(page: Page, gatedMethod: "POST" | "PATCH", objectPrefix: str
       const observedBytes = bytes?.byteLength ?? null;
       const bodyBytes = observedBytes !== null && observedBytes > 0 ? observedBytes
         : Number.isSafeInteger(declaredBytes) && declaredBytes >= 0 ? declaredBytes : observedBytes;
-      transfers.push({ method: request.method(), offset: Number.isSafeInteger(offset) ? offset : null, bytes: bodyBytes ?? 0 });
+      transfers.push({ method: request.method(), offset: Number.isSafeInteger(offset) ? offset : null, bytes: bodyBytes ?? 0,
+        objectName: request.method() === "POST" ? tusObjectName(headers["upload-metadata"]) : null });
       if (request.method() === "POST") postCount += 1;
       if (bytes?.byteLength) digest.update(bytes); else browserBodyHashComplete = false;
     }
@@ -156,6 +157,72 @@ function observeTus(page: Page, gatedMethod: "POST" | "PATCH", objectPrefix: str
       pending.clear(); // A closed WebKit page may omit requestfinished for its canceled requests.
       await controlIssue127TusGate("disarm", objectPrefix).catch(() => undefined);
       resource = ""; auth = {};
+    },
+  };
+}
+
+function tusObjectName(metadata: string | undefined) {
+  if (!metadata) return null;
+  for (const item of metadata.split(",")) {
+    const [name, encoded] = item.trim().split(" ", 2);
+    if (name !== "objectName" || !encoded) continue;
+    try { return Buffer.from(encoded, "base64").toString("utf8"); }
+    catch { return null; }
+  }
+  return null;
+}
+
+/** Observe an expected canceled partial resource without treating its aborted PATCH as a failed upload. */
+function observeCanceledPartialTus(page: Page) {
+  const origin = new URL(page.url()).origin;
+  const events: Array<{ method: string; path: string; objectName: string | null; status: number | null }> = [];
+  const resources = new Set<string>();
+  let unexpectedOrigin = false;
+  const onRequest = (request: BrowserRequest) => {
+    const url = new URL(request.url());
+    if (url.origin !== origin || !url.pathname.startsWith(TUS_PATH)) return;
+    events.push({ method: request.method(), path: url.pathname,
+      objectName: request.method() === "POST" ? tusObjectName(request.headers()["upload-metadata"]) : null, status: null });
+  };
+  const onResponse = (response: BrowserResponse) => {
+    const url = new URL(response.url());
+    if (url.origin !== origin || !url.pathname.startsWith(TUS_PATH)) return;
+    const request = response.request();
+    const event = [...events].reverse().find((item) => item.path === url.pathname && item.method === request.method() && item.status === null);
+    if (event) event.status = response.status();
+    if (request.method() === "POST" && response.status() === 201) {
+      const location = response.headers().location;
+      if (location) {
+        const resource = new URL(location, response.url());
+        if (resource.origin === origin && resource.pathname.startsWith(TUS_PATH + "/")) resources.add(resource.pathname);
+      }
+    }
+  };
+  const externalTus = /^https?:\/\/(?!localhost:3443(?:\/|$))[^/]+\/storage\/v1\/upload\/resumable(?:\/|$)/;
+  const externalRoute = async (route: Route) => {
+    unexpectedOrigin = true;
+    await route.abort("blockedbyclient");
+  };
+  page.on("request", onRequest);
+  page.on("response", onResponse);
+  const routing = page.route(externalTus, externalRoute);
+  return {
+    routing,
+    events,
+    resources,
+    async waitForPartial() {
+      await expect.poll(() => events.some((event) => event.method === "POST" && event.status === 201)).toBe(true);
+      await expect.poll(() => events.some((event) => event.method === "PATCH" && event.status === null)).toBe(true);
+      expect(unexpectedOrigin).toBe(false);
+    },
+    async waitForTermination(resourcePath: string) {
+      await expect.poll(() => events.some((event) => event.method === "DELETE" && event.path === resourcePath && event.status === 204), { timeout: 30_000 }).toBe(true);
+      expect(unexpectedOrigin).toBe(false);
+    },
+    async stop() {
+      page.off("request", onRequest);
+      page.off("response", onResponse);
+      await page.unroute(externalTus, externalRoute);
     },
   };
 }
@@ -313,6 +380,103 @@ test("F30 genuine multi-chunk public PDF transfers, HEAD readback, hash and pers
   } finally {
     try {
       if (transport) await transport.stop(); else await page.close();
+    } finally {
+      if (productId) await cleanupOwned(fixture, productId, assets); else await fixture.cleanup();
+    }
+  }
+});
+
+test("UX11 Cancel then retry creates a new TUS target and saves only the matching object", async ({ page }, info) => {
+  test.skip(process.env.RUN_ISSUE_127_ADMIN_VIDEO_E2E !== "1", "Requires guarded isolated Supabase and pinned HTTPS TUS gateway.");
+  test.skip(info.project.name !== "chromium", "Mutates isolated database and Storage fixtures once.");
+  test.setTimeout(240_000);
+  const fixture = await communityFixtures(info);
+  const assets: Asset[] = [];
+  let productId = "";
+  let canceledTransport: ReturnType<typeof observeCanceledPartialTus> | undefined;
+  let retryTransport: ReturnType<typeof observeTus> | undefined;
+  let gateArmed = false;
+  try {
+    expect((await readIssue127TusGateState()).armed).toBe(false);
+    const actor = await fixture.actor("tus-cancel-retry", { admin: true });
+    const book = await fixture.product("UX11 TUS cancel and retry", "draft"); productId = book.id;
+    await fixture.login(page, actor, `/admin/products/${book.id}`);
+    const pdf = await genuineLargePdf();
+    const objectPrefix = `products/${productId}/public_download/`;
+    canceledTransport = observeCanceledPartialTus(page);
+    await canceledTransport.routing;
+    await controlIssue127TusGate("arm", objectPrefix, "PATCH"); gateArmed = true;
+    const first = await targetResponse(page, () => page.locator("#media-upload-public_download").setInputFiles({
+      name: "ux11-cancel-retry.pdf", mimeType: "application/pdf", buffer: pdf,
+    }));
+    assets.push(first);
+    await canceledTransport.waitForPartial();
+    await expect.poll(async () => (await readIssue127TusGateState()).arrivals, { timeout: 30_000 }).toBeGreaterThan(0);
+    const firstTus = await readIssue127TusGateState();
+    const firstCreate = (firstTus.transfers ?? []).find((item) => item.method === "POST");
+    expect(firstCreate).toMatchObject({ status: 201, complete: true });
+    expect(firstCreate?.acknowledgedOffset).toBeGreaterThan(0);
+    expect(firstCreate?.acknowledgedOffset).toBeLessThan(pdf.byteLength);
+    expect(canceledTransport.events.find((item) => item.method === "POST")?.objectName).toBe(first.storagePath);
+    expect(canceledTransport.events.some((item) => item.method === "PATCH" && item.status === null)).toBe(true);
+    expect(canceledTransport.resources.size).toBe(1);
+
+    const section = page.locator("#media-section-public_download");
+    await section.getByRole("button", { name: "Przerwij", exact: true }).click();
+    await expect(section.getByText("Przerwano przygotowanie lub przesyłanie. Możesz ponowić albo usunąć plik.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Zapisz/ })).toBeEnabled();
+    const oldResourcePath = [...canceledTransport.resources][0];
+    await canceledTransport.waitForTermination(oldResourcePath);
+    await controlIssue127TusGate("disarm", objectPrefix); gateArmed = false;
+    await canceledTransport.stop(); canceledTransport = undefined;
+
+    const oldObject = await fixture.service.storage.from(first.bucket).exists(first.storagePath);
+    expect(oldObject.error).toBeNull();
+    expect(oldObject.data).toBe(false);
+    const unsavedRow = await fixture.service.from("product_assets").select("id").eq("id", first.id).maybeSingle();
+    expect(unsavedRow.error).toBeNull();
+    expect(unsavedRow.data).toBeNull();
+
+    retryTransport = observeTus(page, "PATCH", objectPrefix); await retryTransport.routing;
+    await controlIssue127TusGate("arm", objectPrefix, "PATCH"); gateArmed = true;
+    const second = await targetResponse(page, () => page.locator("#media-upload-public_download").setInputFiles({
+      name: "ux11-cancel-retry.pdf", mimeType: "application/pdf", buffer: pdf,
+    }));
+    assets.push(second);
+    expect(second.id).not.toBe(first.id);
+    expect(second.storagePath).not.toBe(first.storagePath);
+    await retryTransport.reached();
+    const secondCreate = await readIssue127TusGateState();
+    const createTransfer = (secondCreate.transfers ?? []).find((item) => item.method === "POST");
+    expect(createTransfer?.complete).toBe(true);
+    expect(createTransfer?.status).toBe(201);
+    const retryEvidence = await retryTransport.snapshot();
+    expect(retryEvidence.transfers.filter((item) => item.method === "POST").map((item) => item.objectName)).toEqual([second.storagePath]);
+    await retryTransport.release();
+    await expect(page.locator("#media-section-public_download").getByText("Przesłano", { exact: true })).toBeVisible({ timeout: 60_000 });
+    await retryTransport.head(pdf.byteLength, sha256(pdf));
+    const stored = await storageBytes(fixture, second);
+    expect(stored.byteLength).toBe(pdf.byteLength);
+    expect(sha256(stored)).toBe(sha256(pdf));
+    expect((await retryTransport.snapshot()).pendingRequests).toBe(0);
+    await saveAndRead(page, fixture, productId, [second.id]);
+    await page.reload();
+    const reloaded = page.locator("#media-section-public_download");
+    await expect(reloaded.locator('input[name="assetId"]')).toHaveValue(second.id);
+    await expect(reloaded.locator('input[name="assetPath"]')).toHaveValue(second.storagePath);
+    const savedRows = await fixture.service.from("product_assets").select("id").eq("product_id", productId);
+    expect(savedRows.error).toBeNull();
+    expect((savedRows.data ?? []).map((item) => item.id)).toEqual([second.id]);
+    const browserHash = retryTransport.finishHash();
+    if (browserHash !== null) expect(browserHash).toBe(sha256(pdf));
+  } finally {
+    if (gateArmed) {
+      await controlIssue127TusGate("release", `products/${productId}/public_download/`).catch(() => undefined);
+      await controlIssue127TusGate("disarm", `products/${productId}/public_download/`).catch(() => undefined);
+    }
+    await canceledTransport?.stop();
+    try {
+      if (retryTransport) await retryTransport.stop(); else if (!page.isClosed()) await page.close();
     } finally {
       if (productId) await cleanupOwned(fixture, productId, assets); else await fixture.cleanup();
     }
