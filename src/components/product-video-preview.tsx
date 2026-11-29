@@ -102,7 +102,12 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     if (retry) {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
-      // element and start its new ref synchronously within the Retry gesture.
+      // element and release its failed resource before starting a fresh ref in
+      // the same Retry gesture. Removing the old source matters on WebKit: a
+      // keyed React replacement alone can leave its native pipeline active.
+      element.pause();
+      element.removeAttribute("src");
+      element.load();
       flushSync(() => {
         setPrepared(true);
         setStarted(false);

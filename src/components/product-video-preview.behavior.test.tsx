@@ -81,9 +81,19 @@ describe("flip-through recovery", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
   it("retains native controls and supports retry after a real player error event", async () => {
-    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const calls: string[] = [];
     const { container } = render(<ProductVideoPreview video={{ path: "/sample.mp4", contentType: "video/mp4" }} poster="/cover.png" />);
     const video = container.querySelector("video")!;
+    const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(function (this: HTMLMediaElement) {
+      calls.push(this === video ? "old-pause" : "new-pause");
+    });
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(function (this: HTMLMediaElement) {
+      calls.push(this === video ? "old-load" : "new-load");
+    });
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+      calls.push(this === video ? "old-play" : "new-play");
+      return Promise.resolve();
+    });
     expect(video).toHaveAttribute("controls");
     expect(video).toHaveAttribute("playsinline");
     fireEvent.error(video);
@@ -91,6 +101,8 @@ describe("flip-through recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry video" }));
     const retriedVideo = container.querySelector("video")!;
     expect(retriedVideo).not.toBe(video);
+    expect(video).not.toHaveAttribute("src");
+    expect(calls).toEqual(["old-pause", "old-load", "new-play"]);
     expect(retriedVideo).toHaveAttribute("controls");
     expect(retriedVideo).toHaveAttribute("playsinline");
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
@@ -98,5 +110,6 @@ describe("flip-through recovery", () => {
     fireEvent.playing(retriedVideo);
     fireEvent.pause(retriedVideo);
     expect(screen.queryByRole("status")).toBeNull();
+    pause.mockRestore(); load.mockRestore();
   });
 });
