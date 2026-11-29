@@ -41,7 +41,16 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
   const screenshots: Array<{ path: string; testedSha: string; runId: string; phase: string; decodedPreview: { width: number; height: number } }> = [];
   const manifestDirectory = path.resolve(".task/ux127/runtime-manifests");
   const testedSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const webkitMediaResponses: Array<{ artworkId: string; status: number; contentType: string | null; contentLength: string | null }> = [];
+  const webkitMediaResponses: Array<{
+    artworkId: string; method: string; resourceType: string; path: string; query: string;
+    status: number; contentType: string | null; contentLength: string | null;
+    bodyLength: number | null; bodyMatchesFixture: boolean | null; bodyError?: string;
+  }> = [];
+  const webkitMediaResponseTasks: Promise<void>[] = [];
+  const webkitAuthenticatedMediaReceipts: Array<{
+    artworkId: string; status: number; contentType: string | null; contentLength: string | null;
+    bodyLength: number; bodyMatchesFixture: boolean; browserHeaderMissing: true;
+  }> = [];
   let webkitAbortedMediaRequests = 0;
   const directMediaIds = new Set<string>();
   let bodyFailed = false;
@@ -74,9 +83,19 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
         const url = new URL(response.url());
         const id = url.pathname.match(/^\/api\/community\/artworks\/([a-f0-9-]+)\/media$/i)?.[1];
         if (url.origin !== COMMUNITY_TEST_ORIGIN || !id || !reviewedMediaIds.has(id)) return;
-        const headers = response.headers();
-        webkitMediaResponses.push({ artworkId: id, status: response.status(), contentType: headers["content-type"] ?? null,
-          contentLength: headers["content-length"] ?? null });
+        const request = response.request();
+        webkitMediaResponseTasks.push((async () => {
+          try {
+            const [headers, body] = await Promise.all([response.allHeaders(), response.body()]);
+            webkitMediaResponses.push({ artworkId: id, method: request.method(), resourceType: request.resourceType(),
+              path: url.pathname, query: url.search, status: response.status(), contentType: headers["content-type"] ?? null,
+              contentLength: headers["content-length"] ?? null, bodyLength: body.byteLength, bodyMatchesFixture: body.equals(image) });
+          } catch (error) {
+            webkitMediaResponses.push({ artworkId: id, method: request.method(), resourceType: request.resourceType(),
+              path: url.pathname, query: url.search, status: response.status(), contentType: null, contentLength: null,
+              bodyLength: null, bodyMatchesFixture: null, bodyError: error instanceof Error ? error.message : "response body read failed" });
+          }
+        })());
       });
       await page.route((value) => {
         const url = new URL(value);
@@ -87,6 +106,29 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
         await route.abort();
       });
     }
+    const verifyReviewedMediaReceipt = async (artworkId: string) => {
+      await Promise.all(webkitMediaResponseTasks);
+      const responses = webkitMediaResponses.filter((response) => response.artworkId === artworkId
+        && response.method === "GET" && response.resourceType === "image"
+        && response.path === `/api/community/artworks/${artworkId}/media` && response.query === "");
+      expect(responses.some((response) => response.status === 200 && response.contentType === "image/webp"
+        && response.bodyLength === image.byteLength && response.bodyMatchesFixture === true)).toBe(true);
+      expect(responses.every((response) => response.contentLength === null
+        || response.contentLength === String(image.byteLength))).toBe(true);
+      const browserHeaderMissing = !responses.some((response) => response.contentLength === String(image.byteLength));
+      if (browserHeaderMissing) {
+        const receipt = await page.request.get(`${COMMUNITY_TEST_ORIGIN}/api/community/artworks/${artworkId}/media`);
+        const [headers, body] = [receipt.headers(), await receipt.body()];
+        const evidence = { artworkId, status: receipt.status(), contentType: headers["content-type"] ?? null,
+          contentLength: headers["content-length"] ?? null, bodyLength: body.byteLength, bodyMatchesFixture: body.equals(image), browserHeaderMissing: true as const };
+        webkitAuthenticatedMediaReceipts.push(evidence);
+        expect(evidence.status).toBe(200);
+        expect(evidence.contentType).toBe("image/webp");
+        expect(evidence.contentLength).toBe(String(image.byteLength));
+        expect(evidence.bodyLength).toBe(image.byteLength);
+        expect(evidence.bodyMatchesFixture).toBe(true);
+      }
+    };
     await fixture.login(page, owner);
     await expect(page.getByTestId("community-artwork-card")).toHaveCount(50);
     const firstPage = await page.request.get(`${COMMUNITY_TEST_ORIGIN}/api/community/my-artworks`);
@@ -162,8 +204,7 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
     const editedPath = `docs/verification/issue-127/${screenshotBase}-edited-reloaded.png`;
     const editedPreview = await captureOwnerCard(page, oldest, path.resolve(editedPath));
     screenshots.push({ path: editedPath, testedSha, runId, phase: "oldest-52-edited-reloaded", decodedPreview: editedPreview });
-    if (testInfo.project.name === "webkit-mobile") expect(webkitMediaResponses.some((response) => response.artworkId === ids[51]
-      && response.status === 200 && response.contentType === "image/webp" && response.contentLength === String(image.length))).toBe(true);
+    if (testInfo.project.name === "webkit-mobile") await verifyReviewedMediaReceipt(ids[51]);
     await oldest.getByTestId("community-artwork-actions").click();
     await oldest.getByTestId("community-artwork-delete").click();
     await page.getByTestId("community-artwork-confirm-delete").click();
@@ -197,8 +238,7 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
     const remainingPreview = await captureOwnerCard(page, remainingOldest, path.resolve(deletedPath));
     screenshots.push({ path: deletedPath, testedSha, runId, phase: "next-oldest-after-52-deleted-reloaded", decodedPreview: remainingPreview });
     if (testInfo.project.name === "webkit-mobile") {
-      expect(webkitMediaResponses.some((response) => response.artworkId === ids[50] && response.status === 200
-        && response.contentType === "image/webp" && response.contentLength === String(image.length))).toBe(true);
+      await verifyReviewedMediaReceipt(ids[50]);
       expect(webkitAbortedMediaRequests).toBeGreaterThan(0);
     }
   } catch (error) {
@@ -208,6 +248,7 @@ test("F29 owner reaches tied-timestamp artwork 52 and persists edit/delete with 
   } finally {
     await testInfo.attach("f29-media-runtime", { body: Buffer.from(JSON.stringify({
       fixtureMediaRequestsAborted: webkitAbortedMediaRequests, reviewedMediaResponses: webkitMediaResponses,
+      authenticatedMediaReceipts: webkitAuthenticatedMediaReceipts,
     }, null, 2)), contentType: "application/json" }).catch(() => undefined);
     cleanupReceipt = await cleanupPreservingTestFailure(testInfo, fixture.cleanup, bodyFailed, bodyFailure,
       "f29-deferred-cleanup-after-test-failure") ?? null;
