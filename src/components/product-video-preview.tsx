@@ -42,6 +42,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const playRequested = useRef(false);
   const slowTimer = useRef<number | null>(null);
   const attemptPosition = useRef(0);
+  const seeking = useRef(false);
   const [prepared, setPrepared] = useState(false);
   const [started, setStarted] = useState(false);
   const [retryGeneration, setRetryGeneration] = useState(0);
@@ -108,6 +109,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       element.pause();
       element.removeAttribute("src");
       element.load();
+      seeking.current = false;
       flushSync(() => {
         setPrepared(true);
         setStarted(false);
@@ -164,9 +166,17 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           onPlaying={(event) => {
             if (player.current === event.currentTarget && playRequested.current) setState(started ? "playing" : "loading");
           }}
+          onSeeking={(event) => {
+            if (player.current === event.currentTarget) seeking.current = true;
+          }}
+          onSeeked={(event) => {
+            if (player.current !== event.currentTarget) return;
+            attemptPosition.current = event.currentTarget.currentTime;
+            seeking.current = false;
+          }}
           onTimeUpdate={(event) => {
             const element = event.currentTarget;
-            if (player.current === element && !element.paused && !element.seeking &&
+            if (player.current === element && !element.paused && !element.seeking && !seeking.current &&
               element.currentTime > 0.05 && Math.abs(element.currentTime - attemptPosition.current) > 0.05) {
               clearSlowTimer();
               setStarted(true);

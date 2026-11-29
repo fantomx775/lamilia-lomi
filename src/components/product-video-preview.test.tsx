@@ -121,6 +121,25 @@ describe("ProductVideoPreview", () => {
     expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
   });
 
+  it("does not treat a completed seek during stalled playback as a progressing timeline", async () => {
+    vi.useFakeTimers();
+    render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
+    fireEvent.play(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    fireEvent.seeking(video);
+    video.currentTime = 2;
+    fireEvent.timeUpdate(video);
+    fireEvent.seeked(video);
+    fireEvent.timeUpdate(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
+    video.currentTime = 2.2;
+    fireEvent.timeUpdate(video);
+    expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
+  });
+
   it("cancels the slow playback deadline immediately when the custom Pause control is used", async () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => new Promise<void>(() => {}));
