@@ -703,19 +703,43 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
     // Controlled empty HTTP failure, then real stored-byte recovery. The local
     // gate returns no media bytes; Retry reads the actual owned Storage object.
     faultActive = true;
-    await page.addInitScript(() => {
+    await page.addInitScript((expectedPath) => {
       type NativeMediaError = { sourcePath: string; preload: string; errorCode: number | null; atEpochMs: number; trusted: boolean };
-      type InstrumentedWindow = Window & { __ux127NativeMediaErrors?: NativeMediaError[] };
+      type NativePlaybackEvent = { event: string; sourcePath: string; elementId: number; preload: string; currentTime: number;
+        readyState: number; networkState: number; paused: boolean; buffered: Array<{ start: number; end: number }>;
+        atEpochMs: number; trusted: boolean };
+      type InstrumentedWindow = Window & { __ux127NativeMediaErrors?: NativeMediaError[];
+        __ux127NativePlaybackEvents?: NativePlaybackEvent[] };
       const instrumentedWindow = window as InstrumentedWindow;
       const errors = instrumentedWindow.__ux127NativeMediaErrors ?? [];
       instrumentedWindow.__ux127NativeMediaErrors = errors;
+      const playbackEvents = instrumentedWindow.__ux127NativePlaybackEvents ?? [];
+      instrumentedWindow.__ux127NativePlaybackEvents = playbackEvents;
+      const elementIds = new WeakMap<HTMLVideoElement, number>();
+      let nextElementId = 0;
+      for (const eventName of ["play", "playing", "pause", "waiting", "stalled", "canplay", "timeupdate"]) {
+        document.addEventListener(eventName, (event) => {
+          const element = event.target;
+          if (!(element instanceof HTMLVideoElement)) return;
+          const sourcePath = new URL(element.getAttribute("src") ?? "", location.href).pathname;
+          if (sourcePath !== expectedPath) return;
+          let elementId = elementIds.get(element);
+          if (elementId === undefined) { elementId = ++nextElementId; elementIds.set(element, elementId); }
+          const buffered = Array.from({ length: element.buffered.length }, (_, index) => ({
+            start: element.buffered.start(index), end: element.buffered.end(index),
+          }));
+          playbackEvents.push({ event: event.type, sourcePath, elementId, preload: element.preload,
+            currentTime: element.currentTime, readyState: element.readyState, networkState: element.networkState,
+            paused: element.paused, buffered, atEpochMs: Date.now(), trusted: event.isTrusted });
+        }, true);
+      }
       document.addEventListener("error", (event) => {
         const element = event.target;
         if (!(element instanceof HTMLVideoElement)) return;
         errors.push({ sourcePath: new URL(element.getAttribute("src") ?? "", location.href).pathname, preload: element.preload,
           errorCode: element.error?.code ?? null, atEpochMs: Date.now(), trusted: event.isTrusted });
       }, true);
-    });
+    }, videoPath);
     await controlIssue127MediaGate("arm", videoPath, controlledFaultMode);
     try {
       await resetDocument(`${COMMUNITY_TEST_ORIGIN}/en/products/${book.slug}`, "controlled-fault:navigation",
@@ -804,6 +828,11 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
       });
     expect(retryProgressed, "The recovered product video must advance after the real Storage retry.").toBe(true);
     await expect(page.getByRole("alert").filter({ hasText: "video could not be played" })).toHaveCount(0);
+    const nativeRetryTimeline = await page.evaluate(() =>
+      (window as unknown as { __ux127NativePlaybackEvents?: Array<Record<string, unknown>> }).__ux127NativePlaybackEvents ?? []);
+    const nativeRetryTimelineText = JSON.stringify({ testedSha, phase: "controlled-fault:retry", nativeRetryTimeline }, null, 2);
+    await writeFile(testInfo.outputPath("native-retry-playback-events.json"), nativeRetryTimelineText);
+    await testInfo.attach("native-retry-playback-events", { body: nativeRetryTimelineText, contentType: "application/json" });
     faultActive = false;
     await seekAndPaint(page.locator("video"));
     await capture(page, "video-recovered-real-storage");
