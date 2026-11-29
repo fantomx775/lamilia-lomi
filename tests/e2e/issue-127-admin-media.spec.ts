@@ -144,3 +144,129 @@ test("F31 real cloud Save failure retains uploaded bytes for retry and reload", 
     await fixtures.cleanup();
   }
 });
+
+test("F32 a late cover preflight cannot block or alter the submitted Save", async ({ page }, testInfo) => {
+  test.skip(process.env.RUN_ISSUE_127_ADMIN_E2E !== "1", "Requires guarded exclusive local Supabase Auth/DB/Storage.");
+  test.skip(testInfo.project.name !== "chromium", "Runs the same editor state machine with a single exclusive Storage fixture.");
+  test.setTimeout(120_000);
+  const fixtures = await communityFixtures(testInfo);
+  const olderFilename = "ux127-f32-older.png";
+  const replacementFilename = "ux127-f32-replacement.webp";
+  let releaseSave: () => void = () => {};
+  const saveResponseGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+  let storage: { bucket: string; storagePath: string } | undefined;
+  try {
+    const admin = await fixtures.actor("ux127-cover-race", { admin: true });
+    const book = await fixtures.product("UX127 cover race", "draft");
+    const editorPath = `/admin/products/${book.id}`;
+    const saveRequests: Request[] = [];
+    const assetRequests: Request[] = [];
+    const isSave = (request: Request) => request.method() === "POST" &&
+      new URL(request.url()).pathname === editorPath && Boolean(request.headers()["next-action"]);
+    page.on("request", (request) => {
+      if (isSave(request)) saveRequests.push(request);
+      if (new URL(request.url()).pathname === "/api/admin/assets" && request.method() === "POST") assetRequests.push(request);
+    });
+    await page.addInitScript((filename) => {
+      type Gate = { dimensions?: { width: number; height: number }; release?: () => void };
+      const state = window as Window & { __ux127CoverRace?: Gate };
+      const blobUrls = new Set<string>();
+      const createObjectURL = URL.createObjectURL;
+      URL.createObjectURL = (blob) => {
+        const url = createObjectURL.call(URL, blob);
+        if (blob instanceof File && blob.name === filename) blobUrls.add(url);
+        return url;
+      };
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src")!;
+      Object.defineProperty(HTMLImageElement.prototype, "src", {
+        ...src,
+        set(this: HTMLImageElement, url: string) {
+          const onload = this.onload;
+          if (blobUrls.delete(url) && onload) this.onload = (event) => {
+            state.__ux127CoverRace = {
+              dimensions: { width: this.naturalWidth, height: this.naturalHeight },
+              release: () => onload.call(this, event),
+            };
+          };
+          src.set!.call(this, url);
+        },
+      });
+    }, olderFilename);
+    await fixtures.login(page, admin, editorPath);
+    const cover = page.locator("#media-section-cover");
+    const saveBar = page.getByTestId("product-save-bar");
+    const saveButton = saveBar.getByRole("button");
+    const older = await sharp({ create: { width: 850, height: 1100, channels: 3, background: "#b6c4aa" } }).png().toBuffer();
+    const replacement = await sharp({ create: { width: 850, height: 1100, channels: 3, background: "#647ca0" } }).webp().toBuffer();
+    await cover.locator("#media-upload-cover").setInputFiles({ name: olderFilename, mimeType: "image/png", buffer: older });
+    await expect.poll(() => page.evaluate(() =>
+      (window as Window & { __ux127CoverRace?: { dimensions?: object } }).__ux127CoverRace?.dimensions)).toEqual({ width: 850, height: 1100 });
+    await expect(saveButton).toBeDisabled();
+    await page.locator("#product-editor-form").evaluate((form) => (form as HTMLFormElement).requestSubmit());
+    expect(saveRequests).toHaveLength(0);
+    expect(assetRequests).toHaveLength(0);
+
+    const responsePromise = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/admin/assets" && response.request().method() === "POST");
+    const transfer = await page.evaluateHandle(({ bytes, filename }) => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array(bytes)], filename, { type: "image/webp" }));
+      return data;
+    }, { bytes: Array.from(replacement), filename: replacementFilename });
+    try {
+      await cover.locator('[aria-controls="media-upload-cover"]').dispatchEvent("drop", { dataTransfer: transfer });
+    } finally {
+      await transfer.dispose();
+    }
+    const target = await responsePromise;
+    expect(target.status()).toBe(200);
+    const { asset } = await target.json() as { asset: { id: string; bucket: string; storagePath: string; filename: string } };
+    expect(asset.storagePath.startsWith(`products/${book.id}/cover/`)).toBe(true);
+    storage = asset;
+    await expect(cover.locator('input[name="assetId"]')).toHaveValue(asset.id);
+    await expect(saveButton).toBeEnabled();
+    expect(assetRequests).toHaveLength(1);
+    expect(asset.filename).toBe(replacementFilename);
+    expect((await fixtures.service.storage.from(asset.bucket).info(asset.storagePath)).error).toBeNull();
+
+    // Let the real Server Action commit, then hold its response while the
+    // outstanding native decode finishes in the same mounted editor.
+    let savedResponseStatus: number | undefined;
+    await page.route(`**${editorPath}`, async (route) => {
+      if (!isSave(route.request())) return route.continue();
+      const response = await route.fetch();
+      savedResponseStatus = response.status();
+      await saveResponseGate;
+      await route.fulfill({ response });
+    });
+    await saveButton.click();
+    await expect.poll(() => savedResponseStatus).toBe(200);
+    await expect(saveButton).toBeDisabled();
+    await expect(saveButton).toHaveAccessibleName("Zapisywanie…");
+    await page.evaluate(async () => {
+      const gate = (window as Window & { __ux127CoverRace?: { release?: () => void } }).__ux127CoverRace;
+      if (!gate?.release) throw new Error("The older cover decode was not held.");
+      gate.release();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(assetRequests).toHaveLength(1);
+    releaseSave();
+    await expect(saveBar).toContainText("Zapisano. Zmiany są aktualne.");
+    const persisted = await fixtures.service.from("product_assets").select("id,path,filename").eq("product_id", book.id).eq("kind", "cover");
+    expect(persisted.error).toBeNull();
+    expect(persisted.data).toEqual([{ id: asset.id, path: asset.storagePath, filename: replacementFilename }]);
+    await page.reload();
+    await expect(cover.locator('input[name="assetId"]')).toHaveValue(asset.id);
+    await expect(cover.getByText(replacementFilename, { exact: true })).toBeVisible();
+    await expect(cover.getByText(olderFilename, { exact: true })).toHaveCount(0);
+    expect(saveRequests).toHaveLength(1);
+    expect(assetRequests).toHaveLength(1);
+  } finally {
+    releaseSave();
+    try {
+      if (storage) expect((await fixtures.service.storage.from(storage.bucket).remove([storage.storagePath])).error).toBeNull();
+    } finally {
+      await fixtures.cleanup();
+    }
+  }
+});
