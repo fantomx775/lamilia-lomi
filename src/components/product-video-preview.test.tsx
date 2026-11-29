@@ -94,6 +94,7 @@ describe("ProductVideoPreview", () => {
     vi.useFakeTimers();
     render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
     const video = document.querySelector("video")!;
+    Object.defineProperty(video, "paused", { configurable: true, value: false });
     video.currentTime = 2;
     fireEvent.play(video);
     fireEvent.playing(video);
@@ -102,6 +103,21 @@ describe("ProductVideoPreview", () => {
     expect(screen.getByRole("button", { name: "Retry video" })).toBeVisible();
     video.currentTime = 2.2;
     fireEvent.timeUpdate(video);
+    expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the preview idle when metadata stalls or the video is seeked while paused", async () => {
+    vi.useFakeTimers();
+    const { container } = render(<ProductVideoPreview video={{ path: "/api/media/asset-video", contentType: "video/mp4" }} poster="/assets/cover.jpg" />);
+    const video = container.querySelector("video")!;
+    fireEvent.pointerEnter(video.parentElement!);
+    fireEvent.stalled(video);
+    fireEvent.waiting(video);
+    video.currentTime = 2;
+    fireEvent.timeUpdate(video);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(screen.getByTestId("product-video-play")).toBeVisible();
+    expect(container.querySelector('img[aria-hidden="true"]')).toBeVisible();
     expect(screen.queryByRole("button", { name: "Retry video" })).not.toBeInTheDocument();
   });
 

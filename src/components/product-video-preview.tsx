@@ -39,6 +39,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
   const player = useRef<HTMLVideoElement>(null);
   const alive = useRef(true);
   const playbackGeneration = useRef(0);
+  const playRequested = useRef(false);
   const slowTimer = useRef<number | null>(null);
   const attemptPosition = useRef(0);
   const [prepared, setPrepared] = useState(false);
@@ -84,10 +85,20 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     slowTimer.current = null;
     setSlow(false);
   }
+  function endPlaybackAttempt() {
+    playRequested.current = false;
+    clearSlowTimer();
+  }
+  function buffer(element: HTMLVideoElement) {
+    if (player.current !== element || (!playRequested.current && element.paused)) return;
+    if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, element.currentTime);
+    setState("waiting");
+  }
   async function play(retry = false) {
     let element = player.current;
     if (!element) return;
     const generation = ++playbackGeneration.current;
+    playRequested.current = true;
     if (retry) {
       // WebKit can keep an errored native media element stalled after load()+play(),
       // even when the retried Storage response is complete. Replace only that
@@ -111,7 +122,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       // pause()/load() deliberately reject a pending play promise with AbortError.
       // The rejection can arrive before the queued native pause event.
       const interrupted = cause instanceof DOMException && cause.name === "AbortError" && element.paused;
-      clearSlowTimer();
+      endPlaybackAttempt();
       setState(interrupted ? "paused" : "error");
     }
   }
@@ -131,6 +142,8 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           aria-label={label}
           onPlay={(event) => {
             const element = event.currentTarget;
+            if (player.current !== element) return;
+            playRequested.current = true;
             if (slowTimer.current === null) {
               const generation = ++playbackGeneration.current;
               startSlowTimer(generation, element.currentTime);
@@ -143,32 +156,30 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
               if (element.currentTime <= initialTime + 0.05) setState("waiting");
             }, 2_000);
           }}
-          onPlaying={() => setState(started ? "playing" : "loading")}
+          onPlaying={(event) => {
+            if (player.current === event.currentTarget && playRequested.current) setState(started ? "playing" : "loading");
+          }}
           onTimeUpdate={(event) => {
-            if (event.currentTarget.currentTime > 0.05 && Math.abs(event.currentTarget.currentTime - attemptPosition.current) > 0.05) {
+            const element = event.currentTarget;
+            if (player.current === element && !element.paused && !element.seeking &&
+              element.currentTime > 0.05 && Math.abs(element.currentTime - attemptPosition.current) > 0.05) {
               clearSlowTimer();
               setStarted(true);
               setState("playing");
             }
           }}
-          onWaiting={(event) => {
-            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, event.currentTarget.currentTime);
-            setState("waiting");
-          }}
-          onStalled={(event) => {
-            if (slowTimer.current === null) startSlowTimer(++playbackGeneration.current, event.currentTarget.currentTime);
-            setState("waiting");
-          }}
+          onWaiting={(event) => buffer(event.currentTarget)}
+          onStalled={(event) => buffer(event.currentTarget)}
           onPause={(event) => {
             // A queued pause from load()/an earlier attempt can arrive after a
             // newer play() already resumed this same native element.
             if (!event.currentTarget.paused || player.current !== event.currentTarget) return;
             playbackGeneration.current += 1;
-            clearSlowTimer();
+            endPlaybackAttempt();
             setState((current) => current === "error" ? current : "paused");
           }}
-          onEnded={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; clearSlowTimer(); setState("paused"); }}
-          onError={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; clearSlowTimer(); setState("error"); }}
+          onEnded={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; endPlaybackAttempt(); setState("paused"); }}
+          onError={(event) => { if (player.current !== event.currentTarget) return; playbackGeneration.current += 1; endPlaybackAttempt(); setState("error"); }}
         >
           Your browser does not support the video tag.
         </video>
@@ -181,7 +192,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
         {state === "loading" || state === "waiting" ? <div className="pointer-events-none absolute inset-x-3 top-3 rounded-lg bg-white/95 p-3 text-center text-sm shadow-sm" role="status">{slow ? "This is taking longer than usual. Check your connection or retry." : "Preparing video..."}</div> : null}
         {state === "loading" || state === "waiting" ? <button type="button" data-testid="product-video-pause" className="absolute bottom-12 left-1/2 min-h-11 -translate-x-1/2 rounded-md bg-white px-4 font-medium shadow-sm" onClick={() => {
           playbackGeneration.current += 1;
-          clearSlowTimer();
+          endPlaybackAttempt();
           player.current?.pause();
           setState("paused");
         }}>Pause preview</button> : null}
