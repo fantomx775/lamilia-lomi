@@ -169,6 +169,9 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
       fs.mkdirSync(path.dirname(filename), { recursive: true });
       fs.writeFileSync(filename, JSON.stringify(snapshot), "utf8");
       for (const width of [390, 768, 1024, 1440]) {
+        // Resizing the previous results document can start a new srcset
+        // request right before this controlled navigation cancels it.
+        await page.goto("about:blank");
         currentCase = `c${categoryCount}-cols${desktopColumns}-w${width}`;
         currentPhase = "navigation";
         await page.setViewportSize({ width, height: 1000 });
@@ -247,6 +250,9 @@ test("R5 F10 actual 0/1/7-category shell and 3/4/5-column results keep measured 
         await expect(grid).toBeVisible();
         await expect(grid.locator("article")).toHaveCount(1);
         await expect(grid).toContainText(productTitle);
+        await expect.poll(() => grid.locator("article img").evaluateAll((images) =>
+          images.length === 1 && images.every((image) => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0),
+        )).toBe(true);
         await expect(grid).not.toContainText(initialProductTitle);
         await expect(page.getByTestId("product-catalog-loading")).toHaveCount(0);
         await expect(searchInput).toBeFocused();
