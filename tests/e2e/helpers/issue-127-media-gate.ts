@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const MEDIA_GATE_PATH = "/_ux127/test/media-gate";
 
 type MediaGateAction = "arm" | "release" | "disarm";
-type MediaGateMode = "hold" | "abort" | "http-503";
+type MediaGateMode = "hold" | "abort" | "http-503" | "hold-503";
 export type MediaGateRequestArrival = { sequence: number; method: string; range: string | null; arrivedAtEpochMs: number;
   outcome: string; responseStatus: number | null; responseAtEpochMs: number | null };
 export type MediaGateState = { armed: boolean; path?: string; mode?: MediaGateMode; arrivals: number; clientClosed: number;

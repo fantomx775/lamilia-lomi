@@ -84,7 +84,7 @@ async function handleMediaGateControl(request, response) {
     gateJson(response, 400, { error: "invalid_request" });
     return;
   }
-  if (body.action === "arm" && ["hold", "abort", "http-503"].includes(body.mode)) {
+  if (body.action === "arm" && ["hold", "abort", "http-503", "hold-503"].includes(body.mode)) {
     if (activeMediaGate) {
       gateJson(response, 409, { error: "gate_already_armed" });
       return;
@@ -124,6 +124,14 @@ function tusObjectName(headers) {
 }
 function validTusObjectPrefix(value) {
   return typeof value === "string" && /^products\/[a-f0-9-]{36}\/(?:public_download|video)\/$/i.test(value);
+}
+function sendMediaGateFailure(gate, arrival, response) {
+  arrival.outcome = "http-503";
+  arrival.responseStatus = 503;
+  arrival.responseAtEpochMs = Date.now();
+  gate.http503 += 1;
+  response.writeHead(503, { "content-type": "video/mp4", "content-length": "0", "cache-control": "no-store" });
+  response.end();
 }
 async function handleTusGateControl(request, response) {
   if (!mediaGateSecretBytes.length) {
@@ -235,12 +243,7 @@ const proxy = https.createServer(tls, async (request, response) => {
     gate.requestArrivals.push(arrival);
     if (gate.requestArrivals.length > 64) gate.requestArrivals.shift();
     if (gate.mode === "http-503") {
-      arrival.outcome = "http-503";
-      arrival.responseStatus = 503;
-      arrival.responseAtEpochMs = Date.now();
-      gate.http503 += 1;
-      response.writeHead(503, { "content-type": "video/mp4", "content-length": "0", "cache-control": "no-store" });
-      response.end();
+      sendMediaGateFailure(gate, arrival, response);
       return;
     }
     if (gate.mode === "abort") {
@@ -260,6 +263,10 @@ const proxy = https.createServer(tls, async (request, response) => {
     });
     const outcome = await Promise.race([gate.releasedPromise.then(() => "released"), closed]);
     if (outcome === "closed" || clientClosed || response.destroyed) return;
+    if (gate.mode === "hold-503") {
+      sendMediaGateFailure(gate, arrival, response);
+      return;
+    }
     gate.released += 1;
   }
   const upstream = http.request({ host: "127.0.0.1", port: isLocalSupabase ? 55421 : 3128, path: request.url, method: request.method,

@@ -22,6 +22,7 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
   // WebKit's media element stalls when the page-injected event/RAF observer is
   // attached. Keep its observations passive; Chromium retains the richer trace.
   const useNativeMediaObserver = !isWebKit;
+  const controlledFaultMode = useNativeMediaObserver ? "hold-503" : "http-503";
   const useClickFrameMeasurement = !isWebKit;
   const fixtures = await communityFixtures(testInfo); // Pins the existing strict local Docker/API/DB identity before writes.
   const testedSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -154,11 +155,11 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
       { timeout: 20_000, message: "Started non-media document requests must settle before a test-driven reset." }).toBe(0);
     lifecycleActions.push({ action: "drain-complete", phase, atEpochMs: Date.now() });
   }
-  async function resetDocument(url: string, label: string) {
+  async function resetDocument(url: string, label: string, waitUntil: "load" | "domcontentloaded" = "load") {
     await drainBeforeReset(label);
     setPhase(label);
     lifecycleActions.push({ action: "goto-requested", phase, atEpochMs: Date.now() });
-    await page.goto(url);
+    await page.goto(url, { waitUntil });
     lifecycleActions.push({ action: "goto-committed", phase, atEpochMs: Date.now() });
   }
   async function finalizeNextRequests() {
@@ -342,7 +343,7 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
   });
   function correlateControlledFaultArrivals(gate: MediaGateState) {
     const arrivals = gate.requestArrivals ?? [];
-    if (gate.armed !== true || gate.path !== ownedVideoPath || gate.mode !== "http-503" || gate.arrivals < 1 ||
+    if (gate.armed !== true || gate.path !== ownedVideoPath || gate.mode !== controlledFaultMode || gate.arrivals < 1 ||
         gate.arrivals !== gate.http503 || arrivals.length !== gate.arrivals ||
         arrivals.some((arrival) => arrival.outcome !== "http-503" || arrival.responseStatus !== 503 ||
           typeof arrival.responseAtEpochMs !== "number" || arrival.responseAtEpochMs < arrival.arrivedAtEpochMs)) return [];
@@ -712,19 +713,33 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
           errorCode: element.error?.code ?? null, atEpochMs: Date.now(), trusted: event.isTrusted });
       }, true);
     });
-    await controlIssue127MediaGate("arm", videoPath, "http-503");
+    await controlIssue127MediaGate("arm", videoPath, controlledFaultMode);
     try {
-      await resetDocument(`${COMMUNITY_TEST_ORIGIN}/en/products/${book.slug}`, "controlled-fault:navigation");
+      await resetDocument(`${COMMUNITY_TEST_ORIGIN}/en/products/${book.slug}`, "controlled-fault:navigation",
+        useNativeMediaObserver ? "domcontentloaded" : "load");
       const videoFigure = page.locator("figure").filter({ has: page.locator("video[data-flipthrough]") });
       await videoFigure.scrollIntoViewIfNeeded();
       // Viewport preparation performs the actual metadata fetch. The error
       // handler stages a fresh preload=none element before Retry is observable,
       // so observe the original native event before React handles it.
+      if (useNativeMediaObserver) {
+        // Hold the actual request until its browser witness identifies the
+        // original element generation. Releasing the fault may remount it.
+        await expect.poll(async () => {
+          const gate = await readIssue127MediaGateState();
+          if (!gate.armed || gate.path !== videoPath || gate.mode !== controlledFaultMode || gate.arrivals < 1 || gate.http503 !== 0) return false;
+          const requests = ownedMediaTransportRequests.filter((request) => request.phaseAtStart === "controlled-fault:navigation" &&
+            request.originKind === "test-origin" && request.path === videoPath && request.method === "GET" && request.resource === "media");
+          return requests.length === gate.arrivals && requests.every((request) =>
+            request.responseStatus === null && request.identitySample?.status === "sampled" && request.identitySample.sourceIndex === 0);
+        }, { message: "The pending owned media request must sample the original element before HTTP 503." }).toBe(true);
+        await controlIssue127MediaGate("release", videoPath);
+      }
       await expect(page.getByRole("alert").filter({ hasText: "video could not be played" })).toBeVisible();
       await page.waitForTimeout(100);
       await Promise.all(diagnosticWork);
       const faultGate = await readIssue127MediaGateState();
-      expect(faultGate).toMatchObject({ armed: true, path: videoPath, mode: "http-503" });
+      expect(faultGate).toMatchObject({ armed: true, path: videoPath, mode: controlledFaultMode });
       expect(faultGate.http503).toBeGreaterThan(0);
       const injectedFaults = correlateControlledFaultArrivals(faultGate);
       const correlationDebug = JSON.stringify({
