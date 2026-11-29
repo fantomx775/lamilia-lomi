@@ -1067,6 +1067,98 @@ describe("ProductEditor V2", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("a newer valid cover claims preflight ownership and late dimensions cannot replace it or hold Save", async () => {
+    let finishOldDimensions!: (size: { width: number; height: number }) => void;
+    editorMocks.readImageDimensions.mockImplementation((file: File) => file.name === "cover-a.jpg"
+      ? new Promise((resolve) => { finishOldDimensions = resolve; })
+      : Promise.resolve({ width: 850, height: 1100 }));
+    const fetchMock = vi.fn().mockImplementation(async (_input, init?: RequestInit) => {
+      if (!init?.method) return readerArtworkGetResponse();
+      const body = JSON.parse(String(init.body));
+      const id = `asset-${body.filename}`;
+      const storagePath = `products/${body.productId}/cover/${id}`;
+      return { ok: true, json: async () => ({ asset: {
+        id, kind: "cover", bucket: "public-media", path: storagePath, storagePath,
+        filename: body.filename, contentType: body.contentType, sizeBytes: body.sizeBytes, sortOrder: 1,
+      }, upload: { driver: "supabase-tus", endpoint: "https://storage.test/upload/resumable", token: "test-signature",
+        bucket: "public-media", path: storagePath } }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const saveAction = vi.fn(async (data: FormData) => ({ ok: true as const, id: String(data.get("id")) }));
+    const user = userEvent.setup();
+    const view = render(<ProductEditor title="Cover race" categories={snapshot.categories} tags={snapshot.tags} saveAction={saveAction} />);
+    const cover = view.container.querySelector("#media-section-cover") as HTMLElement;
+    const input = view.container.querySelector<HTMLInputElement>("#media-upload-cover")!;
+
+    await user.type(view.getByLabelText("Tytuł"), "Book");
+    await user.upload(input, new File(["A"], "cover-a.jpg", { type: "image/jpeg" }));
+    await user.upload(input, new File(["B"], "cover-b.jpg", { type: "image/jpeg" }));
+    await within(cover).findByText("Przesłano", { exact: true });
+
+    expect(view.getByRole("button", { name: /^Zapisz/ })).toBeEnabled();
+    expect(cover.querySelectorAll('input[name="assetId"]')).toHaveLength(1);
+    expect(cover.querySelector('input[name="assetId"]')).toHaveValue("asset-cover-b.jpg");
+    await user.click(view.getByRole("button", { name: /^Zapisz/ }));
+    await waitFor(() => expect(saveAction).toHaveBeenCalledTimes(1));
+    expect(saveAction.mock.calls[0][0].getAll("assetId")).toEqual(["asset-cover-b.jpg"]);
+
+    await act(async () => { finishOldDimensions({ width: 850, height: 1100 }); });
+    await waitFor(() => expect(editorMocks.readImageDimensions).toHaveBeenCalledTimes(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cover.querySelector('input[name="assetId"]')).toHaveValue("asset-cover-b.jpg");
+    expect(view.getByTestId("product-save-bar")).toHaveTextContent("Zapisano. Zmiany są aktualne.");
+  });
+
+  it("an invalid cover replacement preserves the prior asset and does not abort an accepted upload", async () => {
+    editorMocks.readImageDimensions.mockImplementation((file: File) => file.name === "invalid-cover.jpg"
+      ? Promise.resolve({ width: 100, height: 100 })
+      : Promise.resolve({ width: 850, height: 1100 }));
+    let uploadSignal: AbortSignal | undefined;
+    let finishUpload!: () => void;
+    editorMocks.uploadMedia.mockImplementation((_file, _target, _contentType, _progress, signal: AbortSignal) => {
+      uploadSignal = signal;
+      return new Promise<void>((resolve) => { finishUpload = resolve; });
+    });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (_input, init?: RequestInit) => {
+      if (!init?.method) return readerArtworkGetResponse();
+      const body = JSON.parse(String(init.body));
+      const storagePath = `products/${body.productId}/cover/accepted-cover`;
+      return { ok: true, json: async () => ({ asset: {
+        id: "accepted-cover", kind: "cover", bucket: "public-media", path: storagePath, storagePath,
+        filename: body.filename, contentType: body.contentType, sizeBytes: body.sizeBytes, sortOrder: 1,
+      }, upload: { driver: "supabase-tus", endpoint: "https://storage.test/upload/resumable", token: "test-signature",
+        bucket: "public-media", path: storagePath } }) };
+    }));
+    const saveAction = vi.fn(async (data: FormData) => ({ ok: true as const, id: String(data.get("id")) }));
+    const user = userEvent.setup();
+    const view = render(<ProductEditor title="Keep accepted cover" product={{ ...product, status: "draft" }}
+      categories={snapshot.categories} tags={snapshot.tags} saveAction={saveAction} />);
+    const cover = view.container.querySelector("#media-section-cover") as HTMLElement;
+    const input = view.container.querySelector<HTMLInputElement>("#media-upload-cover")!;
+    const originalCoverId = product.assets.find((asset) => asset.kind === "cover")!.id;
+
+    await user.upload(input, new File(["accepted"], "accepted-cover.jpg", { type: "image/jpeg" }));
+    await waitFor(() => expect(editorMocks.uploadMedia).toHaveBeenCalledTimes(1));
+    expect(uploadSignal?.aborted).toBe(false);
+    expect(cover.querySelectorAll('input[name="assetId"]')).toHaveLength(product.assets.filter((asset) => asset.kind === "cover").length);
+    expect(Array.from(cover.querySelectorAll<HTMLInputElement>('input[name="assetId"]')).map((item) => item.value)).toContain(originalCoverId);
+
+    await user.upload(input, new File(["invalid"], "invalid-cover.jpg", { type: "image/jpeg" }));
+    await within(cover).findByText(/Wybrany obraz jest za mały\./);
+    expect(uploadSignal?.aborted).toBe(false);
+    expect(Array.from(cover.querySelectorAll<HTMLInputElement>('input[name="assetId"]')).map((item) => item.value)).toContain(originalCoverId);
+    expect(view.getByRole("button", { name: /^Zapisz/ })).toBeDisabled();
+
+    await act(async () => { finishUpload(); });
+    await waitFor(() => expect(Array.from(cover.querySelectorAll<HTMLInputElement>('input[name="assetId"]')).map((item) => item.value)).toContain("accepted-cover"));
+    expect(cover.querySelector('input[name="assetRemove"]')).toHaveValue(originalCoverId);
+    expect(within(cover).getByText(/Wybrany obraz jest za mały\./)).toBeInTheDocument();
+    await user.click(view.getByRole("button", { name: /^Zapisz/ }));
+    await waitFor(() => expect(saveAction).toHaveBeenCalledTimes(1));
+    expect(saveAction.mock.calls[0][0].getAll("assetId")).toContain("accepted-cover");
+    expect(saveAction.mock.calls[0][0].getAll("assetRemove")).toContain(originalCoverId);
+  });
+
   it("replacing a video aborts the hidden preparation and saves only the accepted replacement", async () => {
     let oldSignal: AbortSignal | undefined;
     editorMocks.optimizeProductMedia.mockImplementation(async (_kind, file: File, signal: AbortSignal) => {

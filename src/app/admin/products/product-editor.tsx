@@ -173,6 +173,10 @@ export function ProductEditor({
   const [isSaving, setIsSaving] = useState(false);
   const isSavingRef = useRef(false);
   const preflightCountRef = useRef(0);
+  const preflightOperationsRef = useRef(new Map<number, ProductAsset["kind"]>());
+  const selectionSequenceRef = useRef(0);
+  const latestSelectionAttemptRef = useRef(new Map<ProductAsset["kind"], number>());
+  const acceptedSelectionAttemptRef = useRef(new Map<ProductAsset["kind"], number>());
   const [preflightCount, setPreflightCount] = useState(0);
   const uploadControllersRef = useRef(new Map<string, AbortController>());
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
@@ -519,19 +523,47 @@ export function ProductEditor({
   const isCurrentUpload = (kind: ProductAsset["kind"], version: number) =>
     MEDIA_UPLOAD_SPECS[kind].multiple || uploadVersionsRef.current.get(kind) === version;
 
+  const finishPreflight = (selectionId: number) => {
+    if (!preflightOperationsRef.current.delete(selectionId)) return;
+    preflightCountRef.current = preflightOperationsRef.current.size;
+    setPreflightCount(preflightCountRef.current);
+  };
+
+  const setSelectionMediaError = (kind: ProductAsset["kind"], selectionId: number, error: string | undefined) => {
+    if (latestSelectionAttemptRef.current.get(kind) !== selectionId) return;
+    setMediaErrors((current) => ({ ...current, [kind]: error }));
+  };
+
+  const isSelectionSuperseded = (kind: ProductAsset["kind"], selectionId: number) =>
+    !MEDIA_UPLOAD_SPECS[kind].multiple && selectionId < (acceptedSelectionAttemptRef.current.get(kind) ?? 0);
+
+  const claimAcceptedSelection = (kind: ProductAsset["kind"], selectionId: number) => {
+    if (MEDIA_UPLOAD_SPECS[kind].multiple) return true;
+    if (isSelectionSuperseded(kind, selectionId)) return false;
+    acceptedSelectionAttemptRef.current.set(kind, selectionId);
+    for (const [pendingId, pendingKind] of preflightOperationsRef.current) {
+      if (pendingKind === kind && pendingId < selectionId) preflightOperationsRef.current.delete(pendingId);
+    }
+    preflightCountRef.current = preflightOperationsRef.current.size;
+    setPreflightCount(preflightCountRef.current);
+    return true;
+  };
+
   const uploadFiles = async (kind: ProductAsset["kind"], selectedFiles: FileList | File[]) => {
     if (isSavingRef.current) return;
-    preflightCountRef.current += 1;
+    const selectionId = ++selectionSequenceRef.current;
+    latestSelectionAttemptRef.current.set(kind, selectionId);
+    preflightOperationsRef.current.set(selectionId, kind);
+    preflightCountRef.current = preflightOperationsRef.current.size;
     setPreflightCount(preflightCountRef.current);
     try {
-      await acceptUploadFiles(kind, selectedFiles);
+      await acceptUploadFiles(kind, selectedFiles, selectionId);
     } finally {
-      preflightCountRef.current -= 1;
-      setPreflightCount(preflightCountRef.current);
+      finishPreflight(selectionId);
     }
   };
 
-  const acceptUploadFiles = async (kind: ProductAsset["kind"], selectedFiles: FileList | File[]) => {
+  const acceptUploadFiles = async (kind: ProductAsset["kind"], selectedFiles: FileList | File[], selectionId: number) => {
     const selected = Array.from(selectedFiles);
     const spec = MEDIA_UPLOAD_SPECS[kind];
     const selectionErrors: string[] = [];
@@ -552,7 +584,7 @@ export function ProductEditor({
     });
 
     if (!validFiles.length) {
-      setMediaErrors((current) => ({ ...current, [kind]: selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku." }));
+      setSelectionMediaError(kind, selectionId, selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku.");
       return;
     }
 
@@ -571,11 +603,12 @@ export function ProductEditor({
           return null;
         }
       }));
+      if (isSelectionSuperseded(kind, selectionId)) return;
       imageFiles = dimensionResults.filter((file): file is File => file !== null);
     }
 
     if (!imageFiles.length) {
-      setMediaErrors((current) => ({ ...current, [kind]: selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku." }));
+      setSelectionMediaError(kind, selectionId, selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku.");
       return;
     }
 
@@ -588,11 +621,12 @@ export function ProductEditor({
     }
 
     if (!files.length || (kind === "gallery" && activeCount + files.length > MAX_GALLERY_ASSETS)) {
-      setMediaErrors((current) => ({ ...current, [kind]: selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku." }));
+      setSelectionMediaError(kind, selectionId, selectionErrors.join(" ") || "Nie wybrano prawidłowego pliku.");
       return;
     }
 
-    setMediaErrors((current) => ({ ...current, [kind]: selectionErrors.join(" ") || undefined }));
+    if (!claimAcceptedSelection(kind, selectionId)) return;
+    setSelectionMediaError(kind, selectionId, selectionErrors.join(" ") || undefined);
     const galleryOrderEnd = kind === "gallery"
       ? assets
         .filter((asset) => !asset.removed && asset.kind === "gallery")
@@ -791,6 +825,11 @@ export function ProductEditor({
         // immediately. The abandoned reservation is cleaned asynchronously;
         // its unique path is not part of any Save snapshot.
         if (!controller.signal.aborted) await cleanup;
+      }
+      const currentState = assetsRef.current.find((asset) => asset.clientId === draft.clientId);
+      if (!isCurrentUpload(draft.kind, version) || !currentState || currentState.removed) {
+        setAssets((current) => current.filter((asset) => asset.clientId !== draft.clientId));
+        return;
       }
       setAssets((current) => current.map((asset) => asset.clientId === draft.clientId ? {
         ...asset,
