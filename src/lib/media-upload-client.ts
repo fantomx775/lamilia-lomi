@@ -120,7 +120,11 @@ async function uploadTus(
       if (error) reject(error); else resolve();
     };
     const abort = () => {
-      void upload.abort().then(() => finish(new DOMException("Upload cancelled", "AbortError")), (error: Error) => finish(error));
+      // A user cancellation abandons this target, so terminate the remote TUS
+      // resource and remove its resume entry. Network interruptions are still
+      // retried by tus-js-client and retain resumability within this attempt.
+      void upload.abort(true).catch(() => undefined);
+      finish(new DOMException("Upload cancelled", "AbortError"));
     };
     const upload = new Upload(file, {
       endpoint: target.endpoint,
@@ -135,6 +139,18 @@ async function uploadTus(
         contentType,
         cacheControl: "31536000",
       },
+      // tus-js-client's default fingerprint omits objectName/bucketName. A
+      // retry that reserves a new asset must never attach to an older target.
+      fingerprint: async (source) => JSON.stringify([
+        "lamilia-supabase-tus-v1",
+        target.endpoint,
+        target.bucket,
+        target.path,
+        source.name,
+        source.type,
+        source.size,
+        source.lastModified,
+      ]),
       chunkSize: 6 * 1024 * 1024,
       retryDelays: [0, 3000, 5000, 10000, 20000],
       uploadDataDuringCreation: true,

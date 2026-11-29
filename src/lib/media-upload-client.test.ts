@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   events: [] as string[],
-  tusOptions: undefined as { onProgress?: (sent: number, total: number) => void; onSuccess?: () => void } | undefined,
+  tusOptions: undefined as { onProgress?: (sent: number, total: number) => void; onSuccess?: () => void; fingerprint?: (file: File) => Promise<string> } | undefined,
+  tusStartCompletes: true,
+  tusAbort: vi.fn(),
 }));
 
 vi.mock("tus-js-client", () => ({
   Upload: class {
+    url: string | null = null;
     constructor(_file: File, options: typeof mocks.tusOptions) {
       mocks.tusOptions = options;
     }
@@ -17,8 +20,15 @@ vi.mock("tus-js-client", () => ({
 
     start() {
       mocks.events.push("supabase:start");
+      this.url = "https://storage.test/upload/partial";
+      if (!mocks.tusStartCompletes) return;
       mocks.tusOptions?.onProgress?.(10, 10);
       mocks.tusOptions?.onSuccess?.();
+    }
+
+    abort(terminate?: boolean) {
+      mocks.tusAbort(terminate);
+      return new Promise<void>(() => {});
     }
   },
 }));
@@ -139,5 +149,52 @@ describe("media upload error handling", () => {
 
     expect(mocks.events).toEqual(["r2:start", "r2:complete", "supabase:start"]);
     expect(progress).toEqual([25, 100]);
+  });
+});
+
+describe("Supabase TUS target identity", () => {
+  const target = (path: string) => ({
+    driver: "supabase-tus" as const,
+    endpoint: "https://project.storage.supabase.co/upload/resumable",
+    token: "local-signature",
+    bucket: "public-media",
+    path,
+  });
+
+  it("scopes resume fingerprints to the exact endpoint, bucket, object path, and file", async () => {
+    const file = new File(["image"], "okładka.jpg", { type: "image/jpeg", lastModified: 1234 });
+    const firstTarget = target("products/p1/cover/asset-a.jpg");
+    const secondTarget = target("products/p1/cover/asset-b.jpg");
+
+    await uploadMedia(file, firstTarget, "image/jpeg", vi.fn());
+    const firstFingerprint = await mocks.tusOptions!.fingerprint!(file);
+    await uploadMedia(file, secondTarget, "image/jpeg", vi.fn());
+    const secondFingerprint = await mocks.tusOptions!.fingerprint!(file);
+
+    expect(firstFingerprint).not.toBe(secondFingerprint);
+    expect(JSON.parse(firstFingerprint)).toEqual([
+      "lamilia-supabase-tus-v1",
+      firstTarget.endpoint,
+      firstTarget.bucket,
+      firstTarget.path,
+      file.name,
+      file.type,
+      file.size,
+      file.lastModified,
+    ]);
+  });
+
+  it("terminates and forgets a cancelled partial TUS resource without waiting on cleanup", async () => {
+    mocks.events = [];
+    mocks.tusAbort.mockReset();
+    mocks.tusStartCompletes = false;
+    const controller = new AbortController();
+    const transfer = uploadMedia(new File(["large"], "video.mp4", { type: "video/mp4" }), target("products/p1/video/asset-a.mp4"), "video/mp4", vi.fn(), controller.signal);
+
+    await vi.waitFor(() => expect(mocks.events).toContain("supabase:start"));
+    controller.abort();
+    await expect(transfer).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.tusAbort).toHaveBeenCalledWith(true);
+    mocks.tusStartCompletes = true;
   });
 });

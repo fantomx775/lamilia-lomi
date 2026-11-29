@@ -620,6 +620,13 @@ export function ProductEditor({
 
     if (!spec.multiple) {
       const version = nextUploadVersion(kind);
+      // A replacement owns the kind from this point forward. Abort the prior
+      // preparation/transfer so it cannot keep Save pending or publish stale
+      // state after the replacement completes.
+      for (const asset of assetsRef.current) {
+        if (asset.kind !== kind || asset.removed || (asset.status !== "queued" && asset.status !== "uploading")) continue;
+        uploadControllersRef.current.get(asset.clientId)?.abort();
+      }
       const nextAssets = [
         ...assetsRef.current.map((asset) => asset.kind === kind && !asset.removed && (asset.status === "queued" || asset.status === "uploading")
           ? { ...asset, removed: true }
@@ -771,17 +778,19 @@ export function ProductEditor({
       }));
     } catch (error) {
       if (uploadedAsset.id && uploadedAsset.storagePath) {
-        try {
-          await deleteUploadedStorage(
-            draft.kind,
-            uploadedAsset.storagePath,
-            uploadedAsset.storageProvider,
-          );
-        } catch {
+        const cleanup = deleteUploadedStorage(
+          draft.kind,
+          uploadedAsset.storagePath,
+          uploadedAsset.storageProvider,
+        ).catch(() => {
           console.error("Nie udało się posprzątać nieudanego uploadu.", {
             assetId: uploadedAsset.id,
           });
-        }
+        });
+        // Cancellation should release the editor's active-operation guard
+        // immediately. The abandoned reservation is cleaned asynchronously;
+        // its unique path is not part of any Save snapshot.
+        if (!controller.signal.aborted) await cleanup;
       }
       setAssets((current) => current.map((asset) => asset.clientId === draft.clientId ? {
         ...asset,

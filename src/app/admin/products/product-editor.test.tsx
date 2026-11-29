@@ -1067,6 +1067,47 @@ describe("ProductEditor V2", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("replacing a video aborts the hidden preparation and saves only the accepted replacement", async () => {
+    let oldSignal: AbortSignal | undefined;
+    editorMocks.optimizeProductMedia.mockImplementation(async (_kind, file: File, signal: AbortSignal) => {
+      if (file.name === "old.webm") {
+        oldSignal = signal;
+        return new Promise<File>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new DOMException("Cancelled", "AbortError")), { once: true });
+        });
+      }
+      return file;
+    });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (_input, init?: RequestInit) => {
+      if (!init?.method) return readerArtworkGetResponse();
+      const body = JSON.parse(String(init?.body));
+      const storagePath = `/uploads/${body.productId}/${body.kind}/${body.filename}`;
+      return { ok: true, json: async () => ({ asset: {
+        id: "replacement-video", kind: body.kind, bucket: "public-videos", path: storagePath, storagePath,
+        filename: body.filename, contentType: body.contentType, sizeBytes: body.sizeBytes, sortOrder: 1,
+      } }) };
+    }));
+    const saveAction = vi.fn(async (data: FormData) => ({ ok: true as const, id: String(data.get("id")) }));
+    const user = userEvent.setup();
+    const view = render(<ProductEditor title="Replacement" product={{ ...product, status: "draft", assets: [] }}
+      categories={snapshot.categories} tags={snapshot.tags} saveAction={saveAction} />);
+    const input = view.container.querySelector<HTMLInputElement>("#media-upload-video")!;
+    const video = view.container.querySelector("#media-section-video") as HTMLElement;
+
+    await user.upload(input, new File(["old"], "old.webm", { type: "video/webm" }));
+    await within(video).findByText("Przygotowywanie filmu…");
+    await user.upload(input, new File(["replacement"], "replacement.mp4", { type: "video/mp4" }));
+    await within(video).findByText("Przesłano", { exact: true });
+
+    expect(oldSignal?.aborted).toBe(true);
+    expect(view.getByRole("button", { name: /^Zapisz/ })).toBeEnabled();
+    expect(view.container.querySelectorAll('#media-section-video input[name="assetId"]')).toHaveLength(1);
+    expect(view.container.querySelector('#media-section-video input[name="assetId"]')).toHaveValue("replacement-video");
+    await user.click(view.getByRole("button", { name: /^Zapisz/ }));
+    await waitFor(() => expect(saveAction).toHaveBeenCalledTimes(1));
+    expect(saveAction.mock.calls[0][0].getAll("assetId")).toEqual(["replacement-video"]);
+  });
+
   it("keeps a completed PDF save clean when an animation frame precedes fieldset release", async () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(async (_input, init?: RequestInit) => {
       if (!init?.method) return readerArtworkGetResponse();
