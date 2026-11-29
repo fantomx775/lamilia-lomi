@@ -14,7 +14,12 @@ const certificate = process.env.UX127_TLS_CERT_PATH;
 const key = process.env.UX127_TLS_KEY_PATH;
 if (!certificate || !key || !path.isAbsolute(certificate) || !path.isAbsolute(key)) throw Error("Owned absolute TLS certificate/key paths are required.");
 const tls = { cert: readFileSync(certificate), key: readFileSync(key) };
-if (!process.env.UX127_TLS_CERT_SHA256 || new X509Certificate(tls.cert).fingerprint256 !== process.env.UX127_TLS_CERT_SHA256) throw Error("Owned loopback certificate fingerprint does not match the explicit test pin.");
+const pinnedCertificate = new X509Certificate(tls.cert);
+if (!process.env.UX127_TLS_CERT_SHA256 || pinnedCertificate.fingerprint256 !== process.env.UX127_TLS_CERT_SHA256) throw Error("Owned loopback certificate fingerprint does not match the explicit test pin.");
+const now = Date.now();
+if (now < pinnedCertificate.validFromDate.getTime() || now >= pinnedCertificate.validToDate.getTime()) {
+  throw Error("Owned loopback TLS certificate is outside its validity period. Generate a new certificate and set its explicit fingerprint.");
+}
 const cronSecret = readCommunityCronSecret();
 const mediaGateSecretPath = process.env.UX127_MEDIA_GATE_SECRET_PATH;
 const mediaGateSecret = mediaGateSecretPath && path.isAbsolute(mediaGateSecretPath)
