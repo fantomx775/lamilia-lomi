@@ -250,6 +250,16 @@ test("F07 F10 F23 catalog Enter, all filter context, Back and native GET", async
     await capture(page, info, "f23-returned-context");
     await page.goto(`/en/products/${book.slug}`);
     await expect(page.getByRole("link", { name: "Back to catalog" })).toHaveAttribute("href", "/en/products");
+    const renamedSlug = `${book.slug}-renamed`;
+    expect((await fixture.service.from("products").update({ slug: renamedSlug }).eq("id", book.id)).error).toBeNull();
+    const returnPath = `${returned.pathname}${returned.search}${returned.hash}`;
+    await page.goto(`/en/products/${book.slug}?${new URLSearchParams({ catalog: returnPath })}`);
+    await expect(page).toHaveURL((url) => url.pathname === `/en/products/${renamedSlug}` && url.searchParams.get("catalog") === returnPath);
+    const catalogReturn = page.getByRole("link", { name: "Back to catalog" });
+    await expect(catalogReturn).toHaveAttribute("href", returnPath);
+    await catalogReturn.click();
+    await expect(page).toHaveURL(returned.href);
+    await expect(card).toBeInViewport();
     const context = await browser.newContext({ baseURL: COMMUNITY_TEST_ORIGIN, javaScriptEnabled: false, ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
     try {
       const native = await context.newPage();
@@ -339,9 +349,13 @@ test("F06 Club retains real artwork through rapid filters, an injected failure a
     await capture(page, info, "f06-retained-error");
     await page.getByRole("button", { name: "Try again", exact: true }).click();
     await expect(page.getByTestId("community-gallery-empty-state")).toBeVisible();
+    const share = page.getByTestId("community-gallery-share");
+    await expect(share).toHaveText("Unlock a book to share your art");
+    await expect(share).toHaveAttribute("href", `/en/products/${emptyBook.slug}#premium`);
     await select.selectOption(book.id);
     await expect(page.getByTestId("community-artwork-card")).toHaveCount(1);
     await expect(page.getByTestId("community-artwork-grid")).toHaveAttribute("aria-busy", "false");
+    await expect(share).toHaveText("Share your art");
     const clubUrl = `${COMMUNITY_TEST_ORIGIN}/en/club?productId=${book.id}`;
     await expect(page).toHaveURL(clubUrl);
     const detailLink = page.getByTestId("community-artwork-card").getByRole("link").first();
