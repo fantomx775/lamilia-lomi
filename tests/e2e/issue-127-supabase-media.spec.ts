@@ -125,9 +125,11 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
     if (metadata.originKind === "test-origin" && metadata.path.startsWith("/storage/v1/")) storageTransportRequests.push(metadata);
     if (request.resourceType() === "media" || isOwnedVideoRequest || isOwnedStorageRequest) {
       diagnosticWork.push((async () => {
-        const headers = await request.allHeaders();
-        metadata.allHeadersRange = headers.range ? /^bytes=\d{1,16}-\d{0,16}$/.test(headers.range) ? headers.range : "unknown-range" : null;
-        // This is an explicitly timed sample, not inferred proof that no generation changed.
+        const headerWork = request.allHeaders().then((headers) => {
+          metadata.allHeadersRange = headers.range ? /^bytes=\d{1,16}-\d{0,16}$/.test(headers.range) ? headers.range : "unknown-range" : null;
+        }).catch(() => undefined);
+        // Chromium can defer raw headers until the response. Sample the live
+        // player immediately, especially while the test gate holds the request.
         const sample = request.frame().evaluate(() => {
           const read = (window as unknown as { __ux127ReadMediaIdentity?: () => Record<string, unknown> }).__ux127ReadMediaIdentity;
           return read ? read() : { status: "identity-not-installed", sampledAtEpochMs: Date.now() };
@@ -141,6 +143,7 @@ test("F15-F17 real isolated product media has Range, decoded previews and recove
         ]);
         if (timer) clearTimeout(timer);
         metadata.identitySample = projectIdentitySample(result);
+        await headerWork;
       })().catch(() => { metadata.identitySample = { status: "identity-sample-unavailable" }; }));
     }
     return metadata;
