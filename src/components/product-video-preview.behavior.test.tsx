@@ -96,6 +96,7 @@ describe("flip-through recovery", () => {
     });
     expect(video).toHaveAttribute("controls");
     expect(video).toHaveAttribute("playsinline");
+    fireEvent.seeking(video);
     fireEvent.error(video);
     expect(screen.getByRole("alert")).toHaveTextContent("could not be played");
     fireEvent.click(screen.getByRole("button", { name: "Retry video" }));
@@ -107,7 +108,12 @@ describe("flip-through recovery", () => {
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
     expect(calls).toEqual(["old-pause", "old-load", "new-play"]);
     expect(screen.queryByRole("alert")).toBeNull();
+    Object.defineProperty(retriedVideo, "paused", { configurable: true, value: false });
     fireEvent.playing(retriedVideo);
+    retriedVideo.currentTime = 0.25;
+    fireEvent.timeUpdate(retriedVideo);
+    expect(container.querySelector('img[aria-hidden="true"]')).toBeNull();
+    Object.defineProperty(retriedVideo, "paused", { configurable: true, value: true });
     fireEvent.pause(retriedVideo);
     expect(screen.queryByRole("status")).toBeNull();
     pause.mockRestore(); load.mockRestore();

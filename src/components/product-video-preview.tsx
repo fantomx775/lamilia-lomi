@@ -91,13 +91,17 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
     playRequested.current = false;
     clearSlowTimer();
   }
+  function releaseVideoResource(element: HTMLVideoElement) {
+    element.pause();
+    element.removeAttribute("src");
+    element.load();
+    seeking.current = false;
+  }
   function stageRetryElement(element: HTMLVideoElement) {
     // Keep Retry's user gesture for play() on an already-mounted element.
     // Releasing the failed native resource before replacing it also avoids
     // WebKit retaining the old pipeline when Storage has recovered.
-    element.pause();
-    element.removeAttribute("src");
-    element.load();
+    releaseVideoResource(element);
     retryElementPrepared.current = true;
     setPrepared(false);
     setStarted(false);
@@ -119,10 +123,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
       // element and release its failed resource before starting a fresh ref in
       // the same Retry gesture. Removing the old source matters on WebKit: a
       // keyed React replacement alone can leave its native pipeline active.
-      element.pause();
-      element.removeAttribute("src");
-      element.load();
-      seeking.current = false;
+      releaseVideoResource(element);
       flushSync(() => {
         setPrepared(true);
         setStarted(false);
@@ -174,6 +175,7 @@ function VideoPlayer({ video, posterSrc }: { video: VideoPreviewAsset; posterSrc
           onPlay={(event) => {
             const element = event.currentTarget;
             if (player.current !== element) return;
+            retryElementPrepared.current = false;
             playRequested.current = true;
             if (slowTimer.current === null) {
               const generation = ++playbackGeneration.current;
