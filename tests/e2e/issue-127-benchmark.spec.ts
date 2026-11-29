@@ -95,13 +95,19 @@ for (const journey of ['catalog', 'product', 'about'] as const)
                     // remain observed/typed below; no failure is waived by readiness.
                     await settleVisibleImages(page);
                     if (scope === 'before-reset') {
-                        // The driver performs a full document navigation between
-                        // samples. Let background prefetch and any scripts it
-                        // schedules finish before that synthetic reset. This
-                        // barrier is outside the measured pointer interval.
-                        stage = 'all-requests-before-reset';
-                        await expect.poll(() => pendingRequests.size === 0 && Date.now() - lastNetworkActivity >= 250, {
-                            timeout: 15_000, message: 'All requests must settle before the benchmark resets the document',
+                        // Only a confirmed same-origin Next prefetch may still
+                        // be streaming at reset. Those streams remain subject
+                        // to the observer's cancellation and teardown proofs.
+                        // Wait for quiet outside the measured pointer interval.
+                        stage = 'request-readiness-before-reset';
+                        await expect.poll(() => inFlight.size === 0 && Date.now() - lastNetworkActivity >= 250 &&
+                            [...pendingRequests].every(([request, entry]) => {
+                                const projected = requestProjection(request);
+                                return new URL(request.url()).origin === origin && projected.method === 'GET' &&
+                                    projected.resource === 'fetch' && projected.rsc && projected.prefetch &&
+                                    entry.responseStatus !== null && entry.responseStatus >= 200 && entry.responseStatus < 300;
+                            }), {
+                            timeout: 15_000, message: 'Non-prefetch requests must settle and any streaming prefetch must have a successful response before sample reset',
                         }).toBe(true);
                     } else {
                         stage = 'nonprefetch-inflight';
