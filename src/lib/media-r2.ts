@@ -332,7 +332,7 @@ export async function demoteR2PublicObject(storagePath: string) {
   }
 }
 
-export async function createSignedR2ReadUrl(storagePath: string) {
+export async function createSignedR2ReadUrl(storagePath: string, expiresIn = 60) {
   assertSafeProductStoragePath(storagePath);
   const { privateBucket } = getR2StorageConfig();
   const command = new HeadObjectCommand({ Bucket: privateBucket, Key: storagePath });
@@ -340,7 +340,7 @@ export async function createSignedR2ReadUrl(storagePath: string) {
   return getSignedUrl(getClient(), new GetObjectCommand({
     Bucket: privateBucket,
     Key: storagePath,
-  }), { expiresIn: 60 });
+  }), { expiresIn });
 }
 
 export async function deleteR2Media(storagePath: string, includePublic = false) {

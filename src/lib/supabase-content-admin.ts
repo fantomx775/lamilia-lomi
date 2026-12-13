@@ -44,6 +44,7 @@ import {
   reconcileR2Publication,
   revokeR2PublicAssetsBeforeMutation,
 } from "./media-storage";
+import { assertR2PrivateObject } from "./media-r2";
 import { isMediaKind, mediaBucketForKind, validateMediaFile } from "./media-upload";
 import { removeCategoryImageStorage, storeCategoryImage } from "./category-image-storage";
 import { validateImageUploadBytes } from "./image-upload-validation";
@@ -172,7 +173,9 @@ async function saveProductWithMediaOutcomes(
     );
     const imageAssetIdsToValidate = new Set([...newAssetIds, ...uploadedIds]);
     const validatedImageSha256ByAssetId = await assertSupabaseUploadsExist(
-      product.assets.filter((asset) => product.status === "published" || imageAssetIdsToValidate.has(asset.id)),
+      product.assets.filter((asset) =>
+        (product.status === "published" && asset.isActive !== false) || imageAssetIdsToValidate.has(asset.id),
+      ),
       storageAuthorizationToken,
       imageAssetIdsToValidate,
     );
@@ -1097,6 +1100,19 @@ export async function assertSupabaseUploadsExist(
     const expectedPrefix = `products/${asset.productId}/${asset.kind}/`;
     if (!storagePath.startsWith(expectedPrefix)) {
       throw new AdminApplicationError(ADMIN_ERROR_CODES.VALIDATION_ASSET_PATH);
+    }
+
+    const provider = asset.storageProvider;
+    if (
+      !imageAssetIdsToValidate.has(asset.id) &&
+      (provider === "r2_private" || provider === "r2_public" ||
+        provider === "r2_public_pending" || provider === "r2_public_revoking")
+    ) {
+      const object = await assertR2PrivateObject(storagePath, asset.sizeBytes);
+      if (object.ContentType !== asset.contentType) {
+        throw new AdminApplicationError(ADMIN_ERROR_CODES.VALIDATION_ASSET_FILE);
+      }
+      continue;
     }
 
     const bucket = storage.from(mediaBucketForKind(asset.kind));
