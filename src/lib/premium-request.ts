@@ -3,6 +3,7 @@ import "server-only";
 import { getBackendMode, getRequiredSupabaseEnv } from "./config";
 import { getContentSnapshot, saveContentSnapshot } from "./content-store";
 import { getSupabaseAuthContext, getDemoSession, setDemoSession } from "./session.server";
+import { createSignedR2ReadUrl } from "./media-r2";
 import { mediaBucketForKind, mediaFilenameForDisplay } from "./media-upload";
 import { getAssetByIdForRequest, getProductByIdForRequest } from "./products-request";
 import type { DemoSession, ProductAsset } from "./types";
@@ -224,7 +225,7 @@ export async function authorizePremiumDownloadForRequest(
 
   const { data: assetRow, error: assetError } = await supabase
     .from("product_assets")
-    .select("id, product_id, kind, bucket, path, filename, content_type, size_bytes, locale, title, sort_order, is_public, is_active")
+    .select("id, product_id, kind, bucket, path, filename, content_type, size_bytes, locale, title, sort_order, is_public, is_active, storage_provider")
     .eq("id", assetId)
     .eq("kind", "premium_download")
     .eq("is_public", false)
@@ -287,26 +288,33 @@ export async function authorizePremiumDownloadForRequest(
     isActive: assetRow.is_active,
   } satisfies ProductAsset;
 
-  const { data: signedUrl, error: signedUrlError } = await supabase.storage
-    .from(asset.bucket)
-    .createSignedUrl(asset.path, 10 * 60, {
-      download: mediaFilenameForDisplay(asset.filename),
-    });
+  const expiresIn = 10 * 60;
+  let url: string;
+  if (assetRow.storage_provider === "r2_private") {
+    url = await createSignedR2ReadUrl(asset.path, expiresIn);
+  } else {
+    const { data: signedUrl, error: signedUrlError } = await supabase.storage
+      .from(asset.bucket)
+      .createSignedUrl(asset.path, expiresIn, {
+        download: mediaFilenameForDisplay(asset.filename),
+      });
 
-  if (signedUrlError || !signedUrl?.signedUrl) {
-    throw new Error(
-      `Supabase premium asset signing failed: ${signedUrlError?.message ?? "missing signed URL"}`,
-    );
-  }
+    if (signedUrlError || !signedUrl?.signedUrl) {
+      throw new Error(
+        `Supabase premium asset signing failed: ${signedUrlError?.message ?? "missing signed URL"}`,
+      );
+    }
 
-  if (
-    !isTrustedSupabaseSignedUrl(
-      signedUrl.signedUrl,
-      getRequiredSupabaseEnv().url,
-      asset.bucket,
-    )
-  ) {
-    throw new Error("Supabase premium asset signing returned an untrusted URL.");
+    if (
+      !isTrustedSupabaseSignedUrl(
+        signedUrl.signedUrl,
+        getRequiredSupabaseEnv().url,
+        asset.bucket,
+      )
+    ) {
+      throw new Error("Supabase premium asset signing returned an untrusted URL.");
+    }
+    url = signedUrl.signedUrl;
   }
 
   const { data: eventId, error: eventError } = await supabase.rpc("record_download_event", {
@@ -321,8 +329,8 @@ export async function authorizePremiumDownloadForRequest(
 
   return {
     ok: true as const,
-    url: signedUrl.signedUrl,
-    expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    url,
+    expiresAt: new Date(Date.now() + expiresIn * 1000),
   };
 }
 

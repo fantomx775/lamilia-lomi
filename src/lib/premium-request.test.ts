@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     appUrl: "https://lamilialomi.example",
   })),
   getSupabaseAuthContext: vi.fn(),
+  createSignedR2ReadUrl: vi.fn(),
   getProductBySlug: vi.fn(),
   setDemoSession: vi.fn(),
 }));
@@ -29,6 +30,7 @@ vi.mock("./session.server", () => ({
   getSupabaseAuthContext: mocks.getSupabaseAuthContext,
   setDemoSession: mocks.setDemoSession,
 }));
+vi.mock("./media-r2", () => ({ createSignedR2ReadUrl: mocks.createSignedR2ReadUrl }));
 vi.mock("./products", () => ({
   getProductBySlug: mocks.getProductBySlug,
 }));
@@ -55,7 +57,13 @@ describe("authorizePremiumDownloadForRequest", () => {
     expect(from).not.toHaveBeenCalled();
   });
 
-  it("requests a signed URL with the premium filename for browser downloads", async () => {
+  it.each([
+    { provider: "supabase", recordAuthorized: true },
+    { provider: "r2_private", recordAuthorized: true },
+    { provider: "r2_private", recordAuthorized: false },
+  ])("authorizes a premium download from $provider (unlock confirmed: $recordAuthorized)", async ({ provider, recordAuthorized }) => {
+    const r2Url = "https://bucket.account.r2.cloudflarestorage.com/products/product-1/premium_download/bonus.pdf";
+    mocks.createSignedR2ReadUrl.mockReset().mockResolvedValue(r2Url);
     const assetRow = {
       id: "asset-1",
       product_id: "product-1",
@@ -70,6 +78,7 @@ describe("authorizePremiumDownloadForRequest", () => {
       sort_order: 1,
       is_public: false,
       is_active: true,
+      storage_provider: provider,
     };
     const assetMaybeSingle = vi.fn().mockResolvedValue({ data: assetRow, error: null });
     const productMaybeSingle = vi.fn().mockResolvedValue({
@@ -93,24 +102,35 @@ describe("authorizePremiumDownloadForRequest", () => {
       },
       error: null,
     });
+    const record = vi.fn().mockResolvedValue({ data: recordAuthorized ? "event-1" : null, error: null });
     mocks.getSupabaseAuthContext.mockResolvedValue({
       supabase: {
         from,
         storage: { from: vi.fn().mockReturnValue({ createSignedUrl }) },
-        rpc: vi.fn().mockResolvedValue({ data: "event-1", error: null }),
+        rpc: record,
       },
       user: { id: "user-1", email_confirmed_at: "2026-09-08T00:00:00.000Z" },
     });
 
-    await expect(authorizePremiumDownloadForRequest("asset-1")).resolves.toMatchObject({
-      ok: true,
-      url: "https://project.supabase.co/storage/v1/object/sign/premium-files/products/product-1%2Fpremium_download%2Fbonus.pdf?token=short",
-    });
-    expect(createSignedUrl).toHaveBeenCalledWith(
-      assetRow.path,
-      10 * 60,
-      { download: "bonus.pdf" },
-    );
+    const result = authorizePremiumDownloadForRequest("asset-1");
+    if (recordAuthorized) {
+      await expect(result).resolves.toMatchObject({
+        ok: true,
+        url: provider === "r2_private"
+          ? r2Url
+          : "https://project.supabase.co/storage/v1/object/sign/premium-files/products/product-1%2Fpremium_download%2Fbonus.pdf?token=short",
+      });
+    } else {
+      await expect(result).rejects.toThrow("authorization was rejected");
+    }
+    expect(record).toHaveBeenCalledWith("record_download_event", { requested_asset_id: assetRow.id });
+    if (provider === "r2_private") {
+      expect(mocks.createSignedR2ReadUrl).toHaveBeenCalledWith(assetRow.path, 10 * 60);
+      expect(createSignedUrl).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.createSignedR2ReadUrl).not.toHaveBeenCalled();
+      expect(createSignedUrl).toHaveBeenCalledWith(assetRow.path, 10 * 60, { download: "bonus.pdf" });
+    }
   });
 
   it("fails closed when Supabase returns a signed URL outside the configured project", async () => {

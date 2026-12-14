@@ -2,6 +2,7 @@ import "server-only";
 
 import { getCommunityFlags } from "@/lib/community-flags";
 import { getBackendMode } from "@/lib/config";
+import { readPrivateR2Avatar } from "@/lib/media-r2";
 import { createServiceRoleClient } from "@/lib/supabase/admin";
 import { isAvatarId, type AvatarView } from "./avatar-contract";
 import { CommunityRateLimitError, mapCommunityDatabaseError } from "./errors";
@@ -57,7 +58,7 @@ export async function removeCommunityAvatar(userId: string) {
 
 function activeAvatarProfiles() {
   return createServiceRoleClient().from("community_profile_avatars")
-    .select("id,user_id,created_at,status,community_profiles!inner(username)")
+    .select("id,user_id,created_at,status,storage_provider,community_profiles!inner(username)")
     .eq("community_profiles.is_adult", true)
     .not("community_profiles.opted_in_at", "is", null)
     .is("community_profiles.participation_revoked_at", null)
@@ -86,14 +87,21 @@ export async function readCommunityAvatar(id: string, access: "public" | "owner"
   if (access === "admin") query.in("status", ["approved", "pending"]);
   const { data, error } = await query.maybeSingle();
   if (error || !data) return null;
-  const { data: blob, error: storageError } = await createServiceRoleClient({ storageRequestTimeoutMs: 15_000 })
-    .storage.from(BUCKET).download(id);
-  if (storageError || !blob) return null;
+  let blob: Blob | null;
+  if (data.storage_provider === "r2") {
+    blob = await readPrivateR2Avatar(id);
+  } else {
+    const { data: object, error: storageError } = await createServiceRoleClient({ storageRequestTimeoutMs: 15_000 })
+      .storage.from(BUCKET).download(id);
+    if (storageError) return null;
+    blob = object;
+  }
+  if (!blob) return null;
   const [latest, verified] = await Promise.all([
     query.maybeSingle(),
     avatarRpc("community_avatar_owner_is_verified", { p_user: data.user_id }),
   ]);
-  if (latest.error || !latest.data || verified !== true) return null;
+  if (latest.error || !latest.data || latest.data.storage_provider !== data.storage_provider || verified !== true) return null;
   return new Response(blob, {
     headers: {
       "Content-Type": "image/webp",

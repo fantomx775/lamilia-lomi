@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { isAvatarId } from "./community/avatar-contract";
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -332,7 +333,7 @@ export async function demoteR2PublicObject(storagePath: string) {
   }
 }
 
-export async function createSignedR2ReadUrl(storagePath: string) {
+export async function createSignedR2ReadUrl(storagePath: string, expiresIn = 60) {
   assertSafeProductStoragePath(storagePath);
   const { privateBucket } = getR2StorageConfig();
   const command = new HeadObjectCommand({ Bucket: privateBucket, Key: storagePath });
@@ -340,7 +341,30 @@ export async function createSignedR2ReadUrl(storagePath: string) {
   return getSignedUrl(getClient(), new GetObjectCommand({
     Bucket: privateBucket,
     Key: storagePath,
-  }), { expiresIn: 60 });
+  }), { expiresIn });
+}
+
+export async function readPrivateR2Avatar(id: string) {
+  if (!isAvatarId(id)) throw new Error("Invalid avatar storage key.");
+  const { privateBucket } = getR2StorageConfig();
+  const result = await getClient().send(
+    new GetObjectCommand({ Bucket: privateBucket, Key: "avatars/" + id }),
+    { abortSignal: AbortSignal.timeout(15_000) },
+  );
+  if (result.ContentType !== "image/webp" || !result.Body || (result.ContentLength ?? Infinity) > 524288) {
+    await result.Body?.transformToWebStream().cancel();
+    return null;
+  }
+  return new Blob([Uint8Array.from(await result.Body.transformToByteArray())], { type: "image/webp" });
+}
+
+export async function deletePrivateR2Avatar(id: string, signal?: AbortSignal) {
+  if (!isAvatarId(id)) throw new Error("Invalid avatar storage key.");
+  const { privateBucket } = getR2StorageConfig();
+  await getClient().send(
+    new DeleteObjectCommand({ Bucket: privateBucket, Key: "avatars/" + id }),
+    { abortSignal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) },
+  );
 }
 
 export async function deleteR2Media(storagePath: string, includePublic = false) {
