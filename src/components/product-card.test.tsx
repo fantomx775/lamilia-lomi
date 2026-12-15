@@ -55,6 +55,7 @@ describe("ProductCard", () => {
     expect(href.pathname).toBe("/en/products/sleepy-garden");
     expect(href.searchParams.get("catalog")).toBe("/en/products?q=garden&audience=kids&sort=az#catalog-product-product-1");
     expect(screen.getByRole("link").closest("article")).toHaveAttribute("id", "catalog-product-product-1");
+    expect(screen.getByRole("link").closest("article")).toHaveClass("scroll-mt-24");
   });
 
 });

@@ -10,7 +10,9 @@ import { CommunityHeartControl } from "@/components/community/community-heart-co
 import type { CommunityHeartAccess, CommunityPage, CommunityPublicArtwork, CommunityPublicProductOption } from "@/lib/community/types";
 import { trackEvent } from "@/lib/analytics-client";
 import { communityShareAction } from "@/lib/community/share-action";
+import { clubArtworkReturnUrl } from "@/lib/club-navigation";
 import type { Locale } from "@/i18n/routing";
+import { useSearchParams } from "next/navigation";
 
 const PAGE_SIZE = 24;
 const subscribeToHydration = () => () => {};
@@ -32,9 +34,15 @@ export function CommunityGallery({
   heartAccess?: CommunityHeartAccess;
   shareContext?: { locale: Locale; authenticated: boolean; verified: boolean; unlockedProductIds: string[] };
 }) {
-  const [audience, setAudience] = useState(initialAudience);
-  const [productId, setProductId] = useState(initialProductId);
-  const [sort, setSort] = useState(initialSort);
+  const searchParams = useSearchParams();
+  const [, setUrlRevision] = useState(0);
+  // Native history updates are reflected in window.location synchronously. Read
+  // that URL on each render so controls and derived content do not depend on a
+  // possibly stale router snapshot between rapid filter changes.
+  const currentQuery = typeof window === "undefined" ? searchParams.toString() : window.location.search.slice(1);
+  const filters = parseFilters(currentQuery, products);
+  const { audience, productId, sort } = filters;
+  const filterKey = filterKeyFor(filters);
   const [page, setPage] = useState(initialPage);
   // Keep SSR controls inert until the client handlers have been committed.
   // Otherwise an option can be selected before hydration and silently reset.
@@ -42,23 +50,39 @@ export function CommunityGallery({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const failedOperation = useRef<"filter" | "more">("filter");
-  const [filterKey, setFilterKey] = useState(0);
-  const [appliedFilterKey, setAppliedFilterKey] = useState(0);
+  const [retryKey, setRetryKey] = useState(0);
+  const [appliedFilterKey, setAppliedFilterKey] = useState(() => filterKeyFor({ audience: initialAudience, productId: initialProductId, sort: initialSort }));
   const staleResults = appliedFilterKey !== filterKey;
   const requestGeneration = useRef(0);
   const filterController = useRef<AbortController | null>(null);
+  const lastRequestKey = useRef(filterKey);
+  const lastRetryKey = useRef(0);
 
   useEffect(() => { trackEvent("gallery_view"); }, []);
 
   useEffect(() => {
-    if (!filterKey) return;
+    const syncUrl = () => setUrlRevision((revision) => revision + 1);
+    window.addEventListener("popstate", syncUrl);
+    return () => window.removeEventListener("popstate", syncUrl);
+  }, []);
+
+  useEffect(() => {
+    // A history restore can pair the current URL with an older cached server
+    // page. Even if the request key was initialized from that URL, refetch when
+    // the rendered page has not yet been applied for it.
+    if (filterKey === lastRequestKey.current && retryKey === lastRetryKey.current && !staleResults) return;
+    lastRequestKey.current = filterKey;
+    lastRetryKey.current = retryKey;
+    const [requestedAudience, requestedProductId, requestedSort] = filterKey.split("\n");
     const generation = ++requestGeneration.current;
     filterController.current?.abort();
     const controller = new AbortController();
     filterController.current = controller;
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), sort });
-    if (audience) params.set("audience", audience);
-    if (productId) params.set("productId", productId);
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), sort: requestedSort });
+    if (requestedAudience) params.set("audience", requestedAudience);
+    if (requestedProductId) params.set("productId", requestedProductId);
+    setLoading(true);
+    setError(false);
     fetch(`/api/community/artworks?${params}`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Gallery unavailable");
@@ -68,42 +92,42 @@ export function CommunityGallery({
       .catch((cause: unknown) => { if (requestGeneration.current === generation && !(cause instanceof DOMException && cause.name === "AbortError")) setError(true); })
       .finally(() => { if (requestGeneration.current === generation) setLoading(false); });
     return () => controller.abort();
-  }, [filterKey, audience, productId, sort]);
+  }, [filterKey, retryKey, staleResults]);
 
-  function changeFilters(nextAudience: string, nextProductId: string) {
+  function replaceCurrentFilters(nextFilters: { audience: string; productId: string; sort: "latest" | "popular" }) {
+    const params = new URLSearchParams();
+    if (nextFilters.audience) params.set("audience", nextFilters.audience);
+    if (nextFilters.productId) params.set("productId", nextFilters.productId);
+    if (nextFilters.sort !== "latest") params.set("sort", nextFilters.sort);
+    const query = params.toString();
+    // Keep the current history entry and Next.js's router payload while syncing URL-derived state.
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    setUrlRevision((revision) => revision + 1);
+  }
+
+  function readCurrentFilters() {
+    return parseFilters(window.location.search.slice(1), products);
+  }
+
+  function changeFilters(patch: Partial<{ audience: string; productId: string }>) {
+    const current = readCurrentFilters();
     requestGeneration.current += 1;
     filterController.current?.abort();
-    const params = new URLSearchParams();
-    if (nextAudience) params.set("audience", nextAudience);
-    if (nextProductId) params.set("productId", nextProductId);
-    if (sort !== "latest") params.set("sort", sort);
-    const query = params.toString();
-    // Filter edits replace the current entry: Back leaves Club rather than replaying every select.
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    replaceCurrentFilters({ ...current, ...patch });
     failedOperation.current = "filter";
     setLoading(true);
     setError(false);
-    setAudience(nextAudience);
-    setProductId(nextProductId);
-    setFilterKey((key) => key + 1);
   }
 
   function changeSort(nextSort: "latest" | "popular") {
-    if (nextSort === sort) return;
+    const current = readCurrentFilters();
+    if (nextSort === current.sort) return;
     requestGeneration.current += 1;
     filterController.current?.abort();
-    const params = new URLSearchParams();
-    if (audience) params.set("audience", audience);
-    if (productId) params.set("productId", productId);
-    if (nextSort !== "latest") params.set("sort", nextSort);
-    const query = params.toString();
-    // Filter edits replace the current entry: Back leaves Club rather than replaying every select.
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    replaceCurrentFilters({ ...current, sort: nextSort });
     failedOperation.current = "filter";
     setLoading(true);
     setError(false);
-    setSort(nextSort);
-    setFilterKey((key) => key + 1);
   }
 
   async function loadMore() {
@@ -154,13 +178,13 @@ export function CommunityGallery({
     <div className="mb-7 grid grid-cols-1 gap-3 rounded-xl border border-[var(--color-border)] bg-white/75 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]" aria-label="Gallery filters">
       <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--color-ink)]">
         Audience
-        <select data-testid="community-gallery-audience-filter" className={selectClass} value={audience} disabled={!mounted} onChange={(event) => changeFilters(event.target.value, productId)}>
+        <select data-testid="community-gallery-audience-filter" className={selectClass} value={audience} disabled={!mounted} onChange={(event) => changeFilters({ audience: event.target.value })}>
           <option value="">All audiences</option><option value="kids">Kids</option><option value="adults">Adults</option>
         </select>
       </label>
       <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--color-ink)] sm:col-span-2 lg:col-span-1">
         Book
-        <select data-testid="community-gallery-product-filter" className={selectClass} value={productId} disabled={!mounted} onChange={(event) => changeFilters(audience, event.target.value)}>
+        <select data-testid="community-gallery-product-filter" className={selectClass} value={productId} disabled={!mounted} onChange={(event) => changeFilters({ productId: event.target.value })}>
           <option value="">All books</option>{products.map((product) => <option key={product.id} value={product.id}>{product.title}</option>)}
         </select>
       </label>
@@ -172,9 +196,9 @@ export function CommunityGallery({
       </label>
     </div>
     {loading && page.items.length ? <p role="status" className="mb-4 text-sm text-[var(--color-muted)]">Updating artwork… Your current gallery is still here.</p> : null}
-    {error && page.items.length ? <div className="mb-4 rounded-md bg-[var(--color-error-bg)] p-3 text-sm text-[var(--color-error)]" role="alert"><p>The gallery could not be updated. Your current gallery is still here.</p><button type="button" className="mt-2 min-h-11 rounded border border-current px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2" onClick={() => { if (failedOperation.current === "more") void loadMore(); else { setLoading(true); setError(false); setFilterKey((key) => key + 1); } }}>Try again</button></div> : null}
-    {loading && !page.items.length ? <p className="py-10 text-center text-sm text-[var(--color-muted)]" aria-live="polite">Loading approved artwork…</p> : error && !page.items.length ? <div className="rounded-xl border border-[var(--color-border)] bg-white/75 px-5 py-9 text-center" role="alert"><h2 className="font-serif text-xl font-semibold text-[var(--color-ink)]">The gallery could not be updated</h2><p className="mt-2 text-sm leading-6 text-[var(--color-muted)]">Please try again in a moment.</p><button type="button" onClick={() => { setLoading(true); setError(false); setFilterKey((key) => key + 1); }} className="mt-4 min-h-11 rounded-md border border-[var(--color-border)] bg-white px-4 text-sm font-semibold">Try again</button></div> : page.items.length ? <ul data-testid="community-artwork-grid" aria-busy={loading} className="grid grid-cols-2 gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
-      {page.items.map((artwork) => <li key={artwork.id}><CommunityArtworkCard artwork={artwork} heartAccess={heartAccess} /></li>)}
+    {error && page.items.length ? <div className="mb-4 rounded-md bg-[var(--color-error-bg)] p-3 text-sm text-[var(--color-error)]" role="alert"><p>The gallery could not be updated. Your current gallery is still here.</p><button type="button" className="mt-2 min-h-11 rounded border border-current px-3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2" onClick={() => { if (failedOperation.current === "more") void loadMore(); else { setLoading(true); setError(false); setRetryKey((key) => key + 1); } }}>Try again</button></div> : null}
+    {loading && !page.items.length ? <p className="py-10 text-center text-sm text-[var(--color-muted)]" aria-live="polite">Loading approved artwork…</p> : error && !page.items.length ? <div className="rounded-xl border border-[var(--color-border)] bg-white/75 px-5 py-9 text-center" role="alert"><h2 className="font-serif text-xl font-semibold text-[var(--color-ink)]">The gallery could not be updated</h2><p className="mt-2 text-sm leading-6 text-[var(--color-muted)]">Please try again in a moment.</p><button type="button" onClick={() => { setLoading(true); setError(false); setRetryKey((key) => key + 1); }} className="mt-4 min-h-11 rounded-md border border-[var(--color-border)] bg-white px-4 text-sm font-semibold">Try again</button></div> : page.items.length ? <ul data-testid="community-artwork-grid" aria-busy={loading} className="grid grid-cols-2 gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
+      {page.items.map((artwork) => <li key={artwork.id} id={`community-artwork-${artwork.id}`} className="scroll-mt-24"><CommunityArtworkCard artwork={artwork} heartAccess={heartAccess} returnTo={clubArtworkReturnUrl(searchParams.toString(), artwork.id)} /></li>)}
     </ul> : <div className="rounded-2xl border border-dashed border-[var(--color-border)] bg-white/60 px-5 py-12 text-center" data-testid="community-gallery-empty-state">
       <h2 className="font-serif text-2xl font-semibold text-[var(--color-ink)]">No approved artwork here yet</h2>
       <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-[var(--color-muted)]">Try a different book or audience, or come back as more community creations are approved.</p>
@@ -186,8 +210,8 @@ export function CommunityGallery({
   </>;
 }
 
-export function CommunityArtworkCard({ artwork, heartAccess = "guest" }: { artwork: CommunityPublicArtwork; heartAccess?: CommunityHeartAccess }) {
-  const detailHref = `/en/club/artworks/${artwork.id}`;
+export function CommunityArtworkCard({ artwork, heartAccess = "guest", returnTo }: { artwork: CommunityPublicArtwork; heartAccess?: CommunityHeartAccess; returnTo?: string }) {
+  const detailHref = `/en/club/artworks/${artwork.id}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   return <article data-testid="community-artwork-card" className="h-full overflow-hidden rounded-xl border border-[var(--color-border)] bg-white shadow-sm">
     <div className="relative">
       <NavigationLink pendingLabel="Opening page" href={detailHref} showPendingBar={false} aria-label={`View artwork by @${artwork.creator.username}`} className="group relative block aspect-[4/5] active:brightness-90 overflow-hidden bg-[var(--color-bg-alt)] focus-visible:outline-2 focus-visible:outline-offset-[-3px] focus-visible:outline-[var(--color-terracotta)]">
@@ -215,3 +239,19 @@ export function CommunityArtworkCard({ artwork, heartAccess = "guest" }: { artwo
 }
 
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border border-[var(--color-border)] bg-white px-3 text-sm text-[var(--color-ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-terracotta)] disabled:opacity-70";
+
+function parseFilters(query: string, products: CommunityPublicProductOption[]) {
+  const params = new URLSearchParams(query);
+  const audience = params.get("audience");
+  const productId = params.get("productId");
+  const sort = params.get("sort");
+  return {
+    audience: audience === "kids" || audience === "adults" ? audience : "",
+    productId: products.some((product) => product.id.toLowerCase() === productId?.toLowerCase()) ? productId!.toLowerCase() : "",
+    sort: sort === "popular" ? "popular" as const : "latest" as const,
+  };
+}
+
+function filterKeyFor(filters: { audience: string; productId: string; sort: "latest" | "popular" }) {
+  return `${filters.audience}\n${filters.productId}\n${filters.sort}`;
+}

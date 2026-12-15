@@ -351,10 +351,15 @@ describe("ProductImageGallery", () => {
     const grid = screen.getByTestId("reader-artwork-grid");
     expect(grid).toHaveClass("grid-cols-2", "lg:grid-cols-4");
     expect(container.textContent).not.toContain("storagePath");
+    const thumbnail = screen.getByRole("img", { name: "Colorful page 1" });
+    expect(thumbnail).toHaveAttribute("src", "/api/reader-artworks/work-1?width=480");
+    expect(thumbnail).toHaveAttribute("srcset", "/api/reader-artworks/work-1?width=480 480w, /api/reader-artworks/work-1?width=960 960w");
 
     await user.click(screen.getByRole("button", { name: "Open artwork 1 by Mira" }));
     const dialog = screen.getByRole("dialog", { name: "Reader artwork preview" });
     expect(within(dialog).getByText("Colored by Mira")).toBeVisible();
+    expect(Array.from(dialog.querySelectorAll('img[alt=""]')).map((image) => image.getAttribute("src")))
+      .toContain("/api/reader-artworks/public-1");
     await user.click(within(dialog).getByRole("button", { name: "Next artwork" }));
     expect(within(dialog).getByRole("img", { name: "Colorful page 2" })).toBeVisible();
     expect(within(dialog).getByText("2 of 3")).toBeVisible();
@@ -379,7 +384,7 @@ describe("ProductImageGallery", () => {
     const authorLink = screen.getByRole("link", { name: /Colored by @garden_artist/ });
     expect(authorLink).toHaveAttribute("href", "/en/club/creators/garden_artist");
     expect(within(authorLink).getByRole("img", { name: "Profile photo for @garden_artist" }).querySelector("img")).toHaveAttribute("src", "/api/community/avatars/test-photo");
-    expect(screen.getByRole("img", { name: "Blue flowers" })).toHaveAttribute("src", "/curated.webp");
+    expect(screen.getByRole("img", { name: "Blue flowers" })).toHaveAttribute("src", "/api/reader-artworks/curated-id?width=480");
     expect(screen.getByRole("img", { name: "Colored by @garden_artist" })).toHaveAttribute("src", "/api/community/artworks/community-work-id/media?width=480");
     expect(screen.getByTestId("colored-by-our-readers-view-all")).toHaveAttribute("href", "/en/club?productId=product-id");
     expect(screen.getByText("A bright spring page")).toBeVisible();
