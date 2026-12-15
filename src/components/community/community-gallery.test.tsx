@@ -7,12 +7,13 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/image", () => ({ default: (props: { src: string; alt: string; loading?: string; className?: string }) => createElement("img", props) }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(window.location.search) }));
+const navigation = vi.hoisted(() => ({ searchParamsSnapshot: null as string | null }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(navigation.searchParamsSnapshot ?? window.location.search) }));
 
 import { CommunityGallery } from "./community-gallery";
 import type { CommunityPublicArtwork, CommunityPublicProductOption } from "@/lib/community/types";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, "", "/en/club"); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); navigation.searchParamsSnapshot = null; window.history.replaceState(null, "", "/en/club"); });
 
 const product: CommunityPublicProductOption = { id: "11111111-1111-4111-8111-111111111111", slug: "spring-flowers", title: "Spring Flowers", audience: "kids" };
 const artwork: CommunityPublicArtwork = {
@@ -83,6 +84,56 @@ describe("public Coloring Club gallery", () => {
     expect(new URL(requestedUrls[1], "http://localhost").searchParams.get("productId")).toBe(product.id);
   });
 
+  it("keeps URL, controls, cards, and guest share CTA aligned through quick changes and clearing", async () => {
+    const adultProduct: CommunityPublicProductOption = { id: "33333333-3333-4333-8333-333333333333", slug: "quiet-mandalas", title: "Quiet Mandalas", audience: "adults" };
+    const adultArtwork: CommunityPublicArtwork = { ...artwork, id: "44444444-4444-4444-8444-444444444444", product: adultProduct, description: "A quiet mandala" };
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      requests.push(url.toString());
+      const audience = url.searchParams.get("audience");
+      const productId = url.searchParams.get("productId");
+      const items = [artwork, adultArtwork].filter((item) => (!audience || item.product.audience === audience) && (!productId || item.product.id === productId));
+      return new Response(JSON.stringify({ ok: true, items, nextCursor: null }), { status: 200 });
+    }));
+    // Model a router search-param snapshot that has not advanced yet after native replaceState.
+    navigation.searchParamsSnapshot = "";
+    render(<CommunityGallery initialPage={{ items: [artwork, adultArtwork], nextCursor: null }} products={[product, adultProduct]}
+      shareContext={{ locale: "en", authenticated: false, verified: false, unlockedProductIds: [] }} />);
+
+    fireEvent.change(screen.getByTestId("community-gallery-audience-filter"), { target: { value: "adults" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("community-gallery-audience-filter")).toHaveValue("adults");
+      expect(screen.getByTestId("community-artwork-grid")).toHaveTextContent("A quiet mandala");
+      expect(screen.getByTestId("community-artwork-grid")).not.toHaveTextContent("A spring garden");
+    });
+    expect(window.location.search).toBe("?audience=adults");
+
+    fireEvent.change(screen.getByTestId("community-gallery-product-filter"), { target: { value: adultProduct.id } });
+    fireEvent.change(screen.getByTestId("community-gallery-sort"), { target: { value: "popular" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("community-gallery-product-filter")).toHaveValue(adultProduct.id);
+      expect(screen.getByTestId("community-gallery-sort")).toHaveValue("popular");
+      expect(screen.getByTestId("community-gallery-share")).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent(`/en/library/creations?productId=${adultProduct.id}`)}`);
+    });
+    expect(window.location.search).toBe(`?audience=adults&productId=${adultProduct.id}&sort=popular`);
+
+    fireEvent.change(screen.getByTestId("community-gallery-audience-filter"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("community-gallery-product-filter"), { target: { value: "" } });
+    fireEvent.change(screen.getByTestId("community-gallery-sort"), { target: { value: "latest" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("community-gallery-audience-filter")).toHaveValue("");
+      expect(screen.getByTestId("community-gallery-product-filter")).toHaveValue("");
+      expect(screen.getByTestId("community-gallery-sort")).toHaveValue("latest");
+      expect(screen.getByTestId("community-artwork-grid")).toHaveTextContent("A spring garden");
+      expect(screen.getByTestId("community-artwork-grid")).toHaveTextContent("A quiet mandala");
+      expect(screen.getByTestId("community-gallery-share")).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent("/en/library/creations")}`);
+    });
+    expect(window.location.search).toBe("");
+    expect(new URL(requests.at(-1)!).searchParams.has("audience")).toBe(false);
+    expect(new URL(requests.at(-1)!).searchParams.has("productId")).toBe(false);
+  });
+
   it("restores URL filters after browser traversal and keeps the empty result, controls, and share CTA aligned", async () => {
     const secondProduct: CommunityPublicProductOption = { id: "33333333-3333-4333-8333-333333333333", slug: "ocean-animals", title: "Ocean Animals", audience: "adults" };
     const requestedUrls: string[] = [];
@@ -105,6 +156,29 @@ describe("public Coloring Club gallery", () => {
     expect(request.get("productId")).toBe(secondProduct.id);
     expect(request.get("sort")).toBe("popular");
     expect(window.location.search).toBe(`?audience=adults&productId=${secondProduct.id}&sort=popular`);
+  });
+
+  it("re-fetches when Back restores a filtered URL with a stale cached server page", async () => {
+    const adultProduct: CommunityPublicProductOption = { id: "33333333-3333-4333-8333-333333333333", slug: "quiet-mandalas", title: "Quiet Mandalas", audience: "adults" };
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return new Response(JSON.stringify({ ok: true, items: [], nextCursor: null }), { status: 200 });
+    }));
+    window.history.replaceState(null, "", `/en/club?audience=adults&productId=${adultProduct.id}&sort=popular`);
+    render(<CommunityGallery initialPage={{ items: [artwork], nextCursor: null }} products={[product, adultProduct]}
+      shareContext={{ locale: "en", authenticated: false, verified: false, unlockedProductIds: [] }} />);
+
+    await waitFor(() => expect(requested).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("community-gallery-empty-state")).toBeVisible());
+    expect(screen.getByTestId("community-gallery-audience-filter")).toHaveValue("adults");
+    expect(screen.getByTestId("community-gallery-product-filter")).toHaveValue(adultProduct.id);
+    expect(screen.getByTestId("community-gallery-sort")).toHaveValue("popular");
+    expect(screen.getByTestId("community-gallery-share")).toHaveAttribute("href", `/en/login?returnTo=${encodeURIComponent(`/en/library/creations?productId=${adultProduct.id}`)}`);
+    const params = new URL(requested[0], "http://localhost").searchParams;
+    expect(params.get("audience")).toBe("adults");
+    expect(params.get("productId")).toBe(adultProduct.id);
+    expect(params.get("sort")).toBe("popular");
   });
 
   it("keeps the share action in sync with the selected book and leaves audience/sort-only changes alone", async () => {

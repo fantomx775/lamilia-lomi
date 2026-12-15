@@ -36,7 +36,11 @@ export function CommunityGallery({
 }) {
   const searchParams = useSearchParams();
   const [, setUrlRevision] = useState(0);
-  const filters = parseFilters(searchParams.toString(), products);
+  // Native history updates are reflected in window.location synchronously. Read
+  // that URL on each render so controls and derived content do not depend on a
+  // possibly stale router snapshot between rapid filter changes.
+  const currentQuery = typeof window === "undefined" ? searchParams.toString() : window.location.search.slice(1);
+  const filters = parseFilters(currentQuery, products);
   const { audience, productId, sort } = filters;
   const filterKey = filterKeyFor(filters);
   const [page, setPage] = useState(initialPage);
@@ -63,7 +67,10 @@ export function CommunityGallery({
   }, []);
 
   useEffect(() => {
-    if (filterKey === lastRequestKey.current && retryKey === lastRetryKey.current) return;
+    // A history restore can pair the current URL with an older cached server
+    // page. Even if the request key was initialized from that URL, refetch when
+    // the rendered page has not yet been applied for it.
+    if (filterKey === lastRequestKey.current && retryKey === lastRetryKey.current && !staleResults) return;
     lastRequestKey.current = filterKey;
     lastRetryKey.current = retryKey;
     const [requestedAudience, requestedProductId, requestedSort] = filterKey.split("\n");
@@ -85,7 +92,7 @@ export function CommunityGallery({
       .catch((cause: unknown) => { if (requestGeneration.current === generation && !(cause instanceof DOMException && cause.name === "AbortError")) setError(true); })
       .finally(() => { if (requestGeneration.current === generation) setLoading(false); });
     return () => controller.abort();
-  }, [filterKey, retryKey]);
+  }, [filterKey, retryKey, staleResults]);
 
   function replaceCurrentFilters(nextFilters: { audience: string; productId: string; sort: "latest" | "popular" }) {
     const params = new URLSearchParams();
@@ -98,20 +105,26 @@ export function CommunityGallery({
     setUrlRevision((revision) => revision + 1);
   }
 
-  function changeFilters(nextAudience: string, nextProductId: string) {
+  function readCurrentFilters() {
+    return parseFilters(window.location.search.slice(1), products);
+  }
+
+  function changeFilters(patch: Partial<{ audience: string; productId: string }>) {
+    const current = readCurrentFilters();
     requestGeneration.current += 1;
     filterController.current?.abort();
-    replaceCurrentFilters({ audience: nextAudience, productId: nextProductId, sort });
+    replaceCurrentFilters({ ...current, ...patch });
     failedOperation.current = "filter";
     setLoading(true);
     setError(false);
   }
 
   function changeSort(nextSort: "latest" | "popular") {
-    if (nextSort === sort) return;
+    const current = readCurrentFilters();
+    if (nextSort === current.sort) return;
     requestGeneration.current += 1;
     filterController.current?.abort();
-    replaceCurrentFilters({ audience, productId, sort: nextSort });
+    replaceCurrentFilters({ ...current, sort: nextSort });
     failedOperation.current = "filter";
     setLoading(true);
     setError(false);
@@ -165,13 +178,13 @@ export function CommunityGallery({
     <div className="mb-7 grid grid-cols-1 gap-3 rounded-xl border border-[var(--color-border)] bg-white/75 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]" aria-label="Gallery filters">
       <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--color-ink)]">
         Audience
-        <select data-testid="community-gallery-audience-filter" className={selectClass} value={audience} disabled={!mounted} onChange={(event) => changeFilters(event.target.value, productId)}>
+        <select data-testid="community-gallery-audience-filter" className={selectClass} value={audience} disabled={!mounted} onChange={(event) => changeFilters({ audience: event.target.value })}>
           <option value="">All audiences</option><option value="kids">Kids</option><option value="adults">Adults</option>
         </select>
       </label>
       <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--color-ink)] sm:col-span-2 lg:col-span-1">
         Book
-        <select data-testid="community-gallery-product-filter" className={selectClass} value={productId} disabled={!mounted} onChange={(event) => changeFilters(audience, event.target.value)}>
+        <select data-testid="community-gallery-product-filter" className={selectClass} value={productId} disabled={!mounted} onChange={(event) => changeFilters({ productId: event.target.value })}>
           <option value="">All books</option>{products.map((product) => <option key={product.id} value={product.id}>{product.title}</option>)}
         </select>
       </label>
