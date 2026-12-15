@@ -9,11 +9,12 @@ import { CommunityArtworkReport } from "@/components/community/community-artwork
 import { getCommunityFlags } from "@/lib/community-flags";
 import { getCommunityHeartContext, getCommunityPublicArtwork, getMyCommunityArtwork } from "@/lib/community/repository";
 import type { Locale } from "@/i18n/routing";
+import { safeClubReturn } from "@/lib/club-navigation";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-type Props = { params: Promise<{ locale: Locale; id: string }> };
+type Props = { params: Promise<{ locale: Locale; id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { locale, id } = await params;
@@ -31,16 +32,18 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-export default async function CommunityArtworkPage({ params }: Props) {
-  const { locale, id } = await params;
+export default async function CommunityArtworkPage({ params, searchParams }: Props) {
+  const [{ locale, id }, query] = await Promise.all([params, searchParams]);
   if (locale !== "en" || !getCommunityFlags().publicEnabled) notFound();
+  const returnTo = typeof query.returnTo === "string" ? query.returnTo : undefined;
+  const clubReturnHref = safeClubReturn(returnTo);
   const heartContext = await getCommunityHeartContext();
   const artwork = await getCommunityPublicArtwork(id, heartContext.access === "member" ? heartContext.actor : undefined);
   if (!artwork) notFound();
   const ownedArtwork = heartContext.access === "member" || heartContext.access === "join"
     ? await getMyCommunityArtwork(id) : null;
   return <div data-testid="community-artwork-detail" className="mx-auto min-h-[60vh] max-w-7xl px-4 py-7 sm:px-6 sm:py-10 lg:px-8">
-    <NavigationLink pendingLabel="Opening page" href="/en/club" className="inline-flex min-h-10 items-center rounded-md px-3 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-blush)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-terracotta)]">← Back to Coloring Club</NavigationLink>
+    <NavigationLink pendingLabel="Opening page" href={clubReturnHref} className="inline-flex min-h-10 items-center rounded-md px-3 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-blush)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-terracotta)]">← Back to Coloring Club</NavigationLink>
     <div className="mt-5 grid gap-7 lg:grid-cols-[minmax(0,1.25fr)_minmax(18rem,0.75fr)] lg:gap-10">
       <div className="relative min-h-[24rem] aspect-[4/5] overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-bg-alt)] sm:aspect-[5/4] lg:aspect-[4/5]">
         {/* Authenticated variants preserve immediate visibility checks. */}
